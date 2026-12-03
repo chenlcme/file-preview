@@ -14,7 +14,7 @@ export function HtmlViewer({ mode, content, pending, error, onSettled, ...props 
 }) {
   const { t } = useI18n();
   const [loadedUrl, setLoadedUrl] = useState<string>();
-  const url = rawFileUrl(props.meta.path, { rev: props.revision });
+  const url = rawFileUrl(props.meta.path, { rev: props.revision, gitRef: props.gitRef });
 
   useLayoutEffect(() => {
     if ((mode === "preview" || !pending) && (mode === "source" || loadedUrl === url)) onSettled();

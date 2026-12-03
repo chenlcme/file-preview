@@ -8,13 +8,13 @@ import type { ImageCanvasProps } from "./ImageCanvas";
 
 const speeds = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
-export function MediaViewer({ meta, revision, onDimensions, onSettled }: ImageCanvasProps) {
+export function MediaViewer({ meta, revision, gitRef, onDimensions, onSettled }: ImageCanvasProps) {
   const { locale, t } = useI18n();
   const [speed, setSpeed] = useState(1);
   const [result, setResult] = useState<{ url: string; failed?: boolean }>();
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const url = rawFileUrl(meta.path, { rev: revision });
+  const url = rawFileUrl(meta.path, { rev: revision, gitRef });
   const failed = result?.url === url && result.failed;
 
   useLayoutEffect(() => {

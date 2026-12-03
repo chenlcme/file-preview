@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AppConfig, FileContent, FileEntry, FileMeta, SettingsResponse, UserSettings, WatchEvent } from "../types/api";
+import type {
+  AppConfig, DiffScope, FileContent, FileEntry, FileMeta, GitBlame, GitCommitDetail, GitCommitSummary,
+  GitDiff, GitFileSummary, GitStatus, SettingsResponse, UserSettings, WatchEvent,
+} from "../types/api";
 
 export type LiveStatus = "connecting" | "live" | "reconnecting" | "paused";
 
@@ -42,7 +45,8 @@ export function searchFiles(q: string, hidden: boolean, limit = 100, signal?: Ab
   return request<{ query: string; items: FileEntry[] }>(`/api/search?${query}`, { signal });
 }
 
-export function fetchMeta(path: string, hidden: boolean, signal?: AbortSignal) {
+export function fetchMeta(path: string, hidden: boolean, signal?: AbortSignal, gitRef?: string) {
+  if (gitRef) return request<FileMeta>(`/api/git/meta?${new URLSearchParams({ ref: gitRef, path })}`, { signal });
   const query = new URLSearchParams({ path, hidden: hiddenParam(hidden) });
   return request<FileMeta>(`/api/meta?${query}`, { signal });
 }
@@ -50,6 +54,7 @@ export function fetchMeta(path: string, hidden: boolean, signal?: AbortSignal) {
 interface ContentOptions {
   maxBytes?: number;
   mode?: "text" | "hex";
+  gitRef?: string;
   signal?: AbortSignal;
 }
 
@@ -59,7 +64,9 @@ export function fetchContent(path: string, opts: ContentOptions = {}) {
     maxBytes: String(opts.maxBytes ?? 2_097_152),
     mode: opts.mode ?? "text",
   });
-  return request<FileContent>(`/api/content?${query}`, { signal: opts.signal });
+  if (opts.gitRef) query.set("ref", opts.gitRef);
+  const endpoint = opts.gitRef ? "/api/git/content" : "/api/content";
+  return request<FileContent>(`${endpoint}?${query}`, { signal: opts.signal });
 }
 
 export function triggerAction(action: "reveal" | "open", path: string) {
@@ -70,12 +77,47 @@ export function triggerAction(action: "reveal" | "open", path: string) {
   });
 }
 
-export function rawFileUrl(path: string, opts: { download?: boolean; rev?: number } = {}) {
+export function rawFileUrl(path: string, opts: { download?: boolean; rev?: number; gitRef?: string } = {}) {
   const encodedPath = path.split("/").map(encodeURIComponent).join("/");
   const query = new URLSearchParams();
   if (opts.download) query.set("download", "1");
   if (opts.rev !== undefined) query.set("rev", String(opts.rev));
-  return `/api/raw/${encodedPath}${query.size ? `?${query}` : ""}`;
+  const base = opts.gitRef ? `/api/git/raw/${encodeURIComponent(opts.gitRef)}` : "/api/raw";
+  const params = query.toString();
+  return `${base}/${encodedPath}${params ? `?${params}` : ""}`;
+}
+
+export function fetchGitStatus(signal?: AbortSignal) {
+  return request<GitStatus>("/api/git/status", { signal });
+}
+
+export function fetchGitDiff(path: string, opts: { scope?: DiffScope; ref?: string; oldPath?: string; signal?: AbortSignal } = {}) {
+  const query = new URLSearchParams({ path, scope: opts.scope ?? "unstaged" });
+  if (opts.ref) query.set("ref", opts.ref);
+  if (opts.oldPath) query.set("oldPath", opts.oldPath);
+  return request<GitDiff>(`/api/git/diff?${query}`, { signal: opts.signal });
+}
+
+export function fetchGitLog(opts: { path?: string; limit?: number; skip?: number; signal?: AbortSignal } = {}) {
+  const query = new URLSearchParams();
+  if (opts.path) query.set("path", opts.path);
+  if (opts.limit !== undefined) query.set("limit", String(opts.limit));
+  if (opts.skip !== undefined) query.set("skip", String(opts.skip));
+  return request<{ commits: GitCommitSummary[]; hasMore: boolean }>(`/api/git/log?${query}`, { signal: opts.signal });
+}
+
+export function fetchGitCommit(ref: string, signal?: AbortSignal) {
+  return request<GitCommitDetail>(`/api/git/commit?${new URLSearchParams({ ref })}`, { signal });
+}
+
+export function fetchGitFileSummary(path: string, signal?: AbortSignal) {
+  return request<GitFileSummary>(`/api/git/file-summary?${new URLSearchParams({ path })}`, { signal });
+}
+
+export function fetchGitBlame(path: string, opts: { ref?: string; signal?: AbortSignal } = {}) {
+  const query = new URLSearchParams({ path });
+  if (opts.ref) query.set("ref", opts.ref);
+  return request<GitBlame>(`/api/git/blame?${query}`, { signal: opts.signal });
 }
 
 export function useLiveReload(onEvent: (event: WatchEvent) => void, enabled = true): LiveStatus {
@@ -108,7 +150,7 @@ export function useLiveReload(onEvent: (event: WatchEvent) => void, enabled = tr
           return;
         }
         if (event && typeof event.path === "string" && typeof event.isDir === "boolean" &&
-          typeof event.ts === "number" && ["write", "create", "remove", "rename"].includes(event.type)) {
+          typeof event.ts === "number" && ["write", "create", "remove", "rename", "git"].includes(event.type)) {
           callback.current(event);
         }
       };

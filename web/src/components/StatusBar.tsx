@@ -1,11 +1,14 @@
+import { GitBranch } from "lucide-react";
 import type { LiveStatus } from "../lib/api";
 import { detectHljsLanguage, formatBytes, formatDateTime, formatRelativeTime } from "../lib/fileTypes";
 import { useI18n } from "../lib/i18n";
-import type { FileMeta } from "../types/api";
+import type { FileMeta, GitStatus, SidebarTab } from "../types/api";
 import type { ImageDimensions } from "./InfoDrawer";
 
 interface StatusBarProps {
   liveStatus: LiveStatus;
+  gitStatus?: GitStatus;
+  onOpenGitTab?: (tab: SidebarTab) => void;
   meta?: FileMeta;
   dimensions?: ImageDimensions;
   truncated?: boolean;
@@ -15,6 +18,8 @@ interface StatusBarProps {
 
 export function StatusBar({
   liveStatus,
+  gitStatus,
+  onOpenGitTab,
   meta,
   dimensions,
   truncated,
@@ -23,6 +28,7 @@ export function StatusBar({
 }: StatusBarProps) {
   const { locale, t } = useI18n();
   const liveLabel = t(`status.${liveStatus}`);
+  const branch = (gitStatus?.detached ? gitStatus.head : gitStatus?.branch) || "HEAD";
 
   function formatTypeLabel(item: FileMeta): string {
     if (item.isDir) return t("status.type.workspace");
@@ -70,6 +76,14 @@ export function StatusBar({
           <span className="statusbar-dot" aria-hidden />
           <span>{liveLabel}</span>
         </span>
+        {gitStatus && <button type="button" className="statusbar-button statusbar-branch"
+          title={t(gitStatus.unborn ? "git.status.unborn" : gitStatus.detached ? "git.status.detached" : "git.status.branch", { branch })}
+          onClick={() => onOpenGitTab?.(gitStatus.counts.total > 0 ? "changes" : "history")}>
+          <GitBranch size={13} aria-hidden /><span className="truncate">{branch}</span>
+          {gitStatus.ahead > 0 && <span title={t("git.status.ahead", { count: gitStatus.ahead })}>↑{gitStatus.ahead}</span>}
+          {gitStatus.behind > 0 && <span title={t("git.status.behind", { count: gitStatus.behind })}>↓{gitStatus.behind}</span>}
+          {gitStatus.counts.total > 0 && <span className="git-count">{gitStatus.counts.total}</span>}
+        </button>}
         {meta && !meta.isDir && (
           <>
             <span className="statusbar-sep" aria-hidden>·</span>

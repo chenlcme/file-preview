@@ -16,7 +16,12 @@
 
 - **零依赖单二进制**：Go 后端（`net/http` + `embed.FS`）内置 React 前端与 KaTeX、Mermaid、Highlight.js、`pdfjs-dist` 离线渲染资源。
 - **即开即用与多开端口**：支持目录或单文件聚焦启动；默认固定 `http://127.0.0.1:8765`，同时打开多个项目时自动顺延绑定 `8766–8785`。
-- **实时热更新**：基于 `fsnotify` 监听工作区变化并通过 SSE（`/api/events`）无感刷新预览，尽量保留当前滚动位置。
+- **实时热更新**：基于 `fsnotify` 监听工作区与 `.git` 状态（`HEAD`、`index`、分支引用等），通过 SSE（`/api/events`）无感刷新预览、Diff 与仓库状态，尽量保留当前滚动位置。
+- **Git 项目只读支持**：自动向上探测 Git 仓库（兼容子目录、单文件与 worktree），零新增 Go 依赖，非 Git 目录静默降级：
+  - 侧边栏提供 `文件 / 变更 / 历史` 三段切换，底部状态栏展示当前分支与 ahead/behind 计数。
+  - 层层目录图标、目录名、文件名与面包屑均按变更状态语义着色，目录右侧展示分层分类计数徽标（`U` / `M` / `+` / `D` / `R`），`.gitignore` 条目保持灰显。
+  - 支持 Unified / Split 语法高亮 Diff（支持变更列表与文件预览双向切换）、图片修改前/后并排对比及二进制体积摘要。
+  - 支持工作区/单文件分页提交历史、提交详情、复用全部现有预览器的历史版本快照、按需行级 Blame 以及信息面板最近提交摘要。
 - **高效导航交互**：支持左右停靠与拖拽调宽的目录树、顶栏面包屑下拉菜单（快速切换同级文件或下钻子目录）以及 `⌘K` / `Ctrl+K` 全局模糊搜文件。
 - **个性化与多语言**：内置设置面板（`⌘,` / `Ctrl+,`）持久保存至 `~/.config/fp/settings.json`，支持浅色/深色/跟随系统、4 套强调色、简体中文/English、字号、行号与自动换行。
 
@@ -84,7 +89,7 @@ fp . --hide-hidden                  # 默认隐藏点文件与 node_modules
 | `⌘F` / `Ctrl+F`、`Esc` | 代码页内查找 / 关闭弹窗、下拉菜单或抽屉 |
 
 - **本地配置持久化**：本机设置原子写入 `~/.config/fp/settings.json`（局域网访客保存于各自浏览器 `localStorage`）。
-- **安全机制**：文件接口通过 `PathGuard` 与 `os.Root` 拦截路径穿越与越权软链；HTML/SVG 响应强制启用 `Content-Security-Policy: sandbox`；本机桌面操作与配置写入仅限回环同源请求（非本机返回 `403`）。
+- **安全机制**：文件与 Git 接口均严格只读并通过 `PathGuard` 与 `os.Root` 拦截路径穿越、越权软链及根目录外访问；HTML/SVG 预览与历史快照强制启用 `Content-Security-Policy: sandbox`；本机桌面操作与配置写入仅限回环同源请求（非本机返回 `403`）。
 
 ---
 
@@ -104,5 +109,5 @@ fp . --hide-hidden                  # 默认隐藏点文件与 node_modules
 
 ```bash
 make test
-cd web && bun run typecheck
+cd web && bun run typecheck && bun test
 ```

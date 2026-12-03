@@ -35,6 +35,7 @@ type Server struct {
 	guard    *PathGuard
 	root     *os.Root
 	watcher  *Watcher
+	git      *gitRepo
 	settings *SettingsStore
 	web      http.Handler
 	routes   *http.ServeMux
@@ -59,15 +60,24 @@ func NewServer(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	watcher, err := NewWatcher(guard.RootAbs)
+	s := &Server{
+		cfg: cfg, guard: guard, root: root, git: detectGitRepo(guard.RootAbs),
+		settings: NewSettingsStore(cfg.SettingsPath),
+		web:      http.FileServerFS(cfg.WebFS), routes: http.NewServeMux(),
+	}
+	var controlDirs []string
+	if s.git != nil {
+		controlDirs = []string{s.git.gitDir, s.git.commonDir}
+	}
+	s.watcher, err = NewWatcher(guard.RootAbs, controlDirs...)
 	if err != nil {
 		_ = root.Close()
 		return nil, err
 	}
-	s := &Server{
-		cfg: cfg, guard: guard, root: root, watcher: watcher,
-		settings: NewSettingsStore(cfg.SettingsPath),
-		web:      http.FileServerFS(cfg.WebFS), routes: http.NewServeMux(),
+	if s.git != nil {
+		if err := s.watcher.AddGitWatch(s.git.gitDir, s.git.commonDir); err != nil {
+			warnGitWatch(err)
+		}
 	}
 	s.routes.HandleFunc("GET /api/config", s.config)
 	s.routes.HandleFunc("GET /api/settings", s.getSettings)
@@ -77,6 +87,14 @@ func NewServer(cfg Config) (*Server, error) {
 	s.routes.HandleFunc("GET /api/meta", s.meta)
 	s.routes.HandleFunc("GET /api/content", s.content)
 	s.routes.HandleFunc("GET /api/events", s.events)
+	s.routes.HandleFunc("GET /api/git/status", s.gitStatus)
+	s.routes.HandleFunc("GET /api/git/diff", s.gitDiff)
+	s.routes.HandleFunc("GET /api/git/log", s.gitLog)
+	s.routes.HandleFunc("GET /api/git/commit", s.gitCommit)
+	s.routes.HandleFunc("GET /api/git/file-summary", s.gitFileSummary)
+	s.routes.HandleFunc("GET /api/git/blame", s.gitBlame)
+	s.routes.HandleFunc("GET /api/git/meta", s.gitMeta)
+	s.routes.HandleFunc("GET /api/git/content", s.gitContent)
 	s.routes.HandleFunc("POST /api/action/reveal", s.action(RevealInFileManager))
 	s.routes.HandleFunc("POST /api/action/open", s.action(OpenWithDefaultApp))
 	s.routes.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -95,15 +113,26 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	switch {
-	case strings.HasPrefix(r.URL.Path, "/api/raw/"):
-		// Check the original decoded path before ServeMux can clean it.
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	gitRequest := strings.HasPrefix(r.URL.Path, "/api/git/")
+	if gitRequest {
+		w.Header().Set("Cache-Control", "no-store")
+		if s.git == nil {
+			writeError(w, http.StatusNotFound, "not a git repository")
 			return
 		}
+	}
+	rawRequest := strings.HasPrefix(r.URL.Path, "/api/raw/")
+	if (gitRequest || rawRequest) && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	// Check the original raw path before ServeMux can clean it.
+	switch {
+	case rawRequest:
 		s.raw(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/git/raw/"):
+		s.gitRaw(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api":
 		s.routes.ServeHTTP(w, r)
 	default:
@@ -164,10 +193,11 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 		ShowHiddenExplicit bool   `json:"showHiddenExplicit,omitempty"`
 		IsLocalhost        bool   `json:"isLocalhost"`
 		Version            string `json:"version"`
+		Git                bool   `json:"git,omitempty"`
 	}{
 		RootName: s.cfg.RootName, Mode: s.cfg.Mode, InitialPath: s.cfg.InitialPath,
 		ShowHidden: s.cfg.ShowHidden, ShowHiddenExplicit: s.cfg.ShowHiddenExplicit,
-		IsLocalhost: local, Version: s.cfg.Version,
+		IsLocalhost: local, Version: s.cfg.Version, Git: s.git != nil,
 	}
 	if local {
 		data.RootPath = s.cfg.RootAbs
@@ -185,8 +215,8 @@ func (s *Server) settingsResponse(local bool, settings UserSettings) any {
 		Settings: settings,
 		Writable: local,
 	}
-	if local {
-		resp.Path = s.settings.Path()
+	if path := s.settings.Path(); local && (s.git == nil || !withinDir(s.git.repoRoot, path)) {
+		resp.Path = path
 	}
 	return resp
 }

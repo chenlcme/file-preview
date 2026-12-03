@@ -16,7 +16,12 @@
 
 - **Zero-dependency single binary**: Go backend (`net/http` + `embed.FS`) with the React UI, KaTeX, Mermaid, Highlight.js, and `pdfjs-dist` bundled inside.
 - **Instant startup & multi-window ports**: Run `fp` on any folder or single file; defaults to `http://127.0.0.1:8765` and auto-falls back (`8766–8785`) when multiple sessions run concurrently.
-- **Live reload**: `fsnotify` watches your workspace and refreshes active previews via SSE (`/api/events`) while preserving scroll position.
+- **Live reload**: `fsnotify` watches your workspace and `.git` state (`HEAD`, `index`, refs), refreshing active previews, diffs, and status via SSE (`/api/events`) while preserving scroll position.
+- **Git project support (read-only)**: Automatically detects Git repositories (including subdirectories and worktrees) with zero extra Go dependencies and silent fallback in non-Git folders:
+  - Sidebar `Files / Changes / History` tabs and a bottom status bar branch + ahead/behind badge.
+  - Multi-level directory and filename status coloring with per-directory change breakdown chips (`U`, `M`, `+`, `D`, `R`) and `.gitignore` dimming.
+  - Unified and Split syntax-highlighted Diffs (bidirectional from Changes or top bar), Before/After image comparison, and binary size summaries.
+  - Paginated workspace/file commit history, commit detail view, historical file snapshots reusing all built-in viewers, on-demand line-level Blame, and latest commit info in the Info drawer.
 - **Fast navigation**: Resizable & collapsible file tree (left or right edge), breadcrumb dropdown menus to jump between siblings or folders, and `⌘K` / `Ctrl+K` fuzzy file search.
 - **Personalization & i18n**: Settings modal (`⌘,` / `Ctrl+,`) saved to `~/.config/fp/settings.json` for Light/Dark/System themes, 4 accents, English/简体中文 UI, font sizes, line numbers, and word wrap.
 
@@ -84,7 +89,7 @@ fp . --hide-hidden                  # hide dotfiles and node_modules by default
 | `⌘F` / `Ctrl+F`, `Esc` | Find in source / Close modal, dropdown, or drawer |
 
 - **Local settings persistence**: Preferences save atomically to `~/.config/fp/settings.json` on the host (`localStorage` fallback for remote LAN visitors).
-- **Security**: File APIs enforce `PathGuard` + `os.Root` containment, HTML/SVG previews use `Content-Security-Policy: sandbox`, and desktop actions + `PUT /api/settings` allow loopback same-origin requests only (`403` otherwise).
+- **Security**: File and Git APIs are strictly read-only and enforce `PathGuard` + `os.Root` containment (including subdirectory scoping), HTML/SVG previews and historical snapshots use `Content-Security-Policy: sandbox`, and desktop actions + `PUT /api/settings` allow loopback same-origin requests only (`403` otherwise).
 
 ---
 
@@ -104,5 +109,5 @@ fp . --hide-hidden                  # hide dotfiles and node_modules by default
 
 ```bash
 make test
-cd web && bun run typecheck
+cd web && bun run typecheck && bun test
 ```

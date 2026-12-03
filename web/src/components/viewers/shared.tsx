@@ -7,6 +7,10 @@ import type { FileContent, FileMeta, ViewerMode } from "../../types/api";
 export interface ViewerControls {
   meta: FileMeta;
   revision: number;
+  gitRef?: string;
+  gitEnabled?: boolean;
+  gitRevision?: number;
+  onOpenCommit?: (hash: string) => void;
   isLocalhost: boolean;
   onCopy: (value: string, label: string) => void;
   onAction: (action: "open" | "reveal") => void;
@@ -31,12 +35,13 @@ export function ViewerSearch(props: Omit<ComponentPropsWithRef<"input">, "type">
   </label>;
 }
 
-export function TruncationNotice({ meta, isLocalhost, onAction }: Pick<ViewerControls, "meta" | "isLocalhost" | "onAction">) {
+export function TruncationNotice({ meta, gitRef, isLocalhost, onAction }:
+  Pick<ViewerControls, "meta" | "gitRef" | "isLocalhost" | "onAction">) {
   const { t } = useI18n();
   return <div className="fp-notice" role="status">
-    <span>{t("viewer.truncated")}</span>
-    <a className="fp-button" href={rawFileUrl(meta.path, { download: true })}><Download size={13} aria-hidden /> {t("topbar.download")}</a>
-    {isLocalhost && <button className="fp-button" type="button" onClick={() => onAction("open")}>
+    <span>{t(gitRef ? "git.snapshot.truncated" : "viewer.truncated")}</span>
+    <a className="fp-button" href={rawFileUrl(meta.path, { download: true, gitRef })}><Download size={13} aria-hidden /> {t("topbar.download")}</a>
+    {isLocalhost && !gitRef && <button className="fp-button" type="button" onClick={() => onAction("open")}>
       <ExternalLink size={13} aria-hidden /> {t("viewer.openExternally")}
     </button>}
   </div>;

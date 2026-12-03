@@ -9,17 +9,18 @@ import type { ImageDimensions } from "../InfoDrawer";
 export interface ImageCanvasProps {
   meta: FileMeta;
   revision: number;
+  gitRef?: string;
   onDimensions: (size: ImageDimensions) => void;
   onSettled: () => void;
 }
 
-export function ImageCanvas({ meta, revision, onDimensions, onSettled, background, rotation = 0, children }: ImageCanvasProps & {
+export function ImageCanvas({ meta, revision, gitRef, onDimensions, onSettled, background, rotation = 0, children }: ImageCanvasProps & {
   background: "checkerboard" | "light" | "dark" | "workspace";
   rotation?: number;
   children: ReactNode;
 }) {
   const { t } = useI18n();
-  const url = rawFileUrl(meta.path, { rev: revision });
+  const url = rawFileUrl(meta.path, { rev: revision, gitRef });
   const viewport = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number; left: number; top: number }>(null);
   const zoomAnchor = useRef<{ x: number; y: number; relativeX: number; relativeY: number }>(null);

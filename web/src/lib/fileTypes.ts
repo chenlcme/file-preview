@@ -4,6 +4,17 @@ function activeLocale(locale?: string) {
   return locale || (typeof document !== "undefined" ? document.documentElement.lang : "") || undefined;
 }
 
+export const fullGitHash = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+export function shortGitRef(ref: string) {
+  return fullGitHash.test(ref) ? ref.slice(0, 7) : ref;
+}
+
+function timestamp(iso: string) {
+  // Index blobs have no modification time. The server serializes Go's zero time.
+  return iso === "0001-01-01T00:00:00Z" ? NaN : Date.parse(iso);
+}
+
 export function formatBytes(bytes: number, locale?: string) {
   if (!Number.isFinite(bytes) || bytes < 0) return "—";
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -12,7 +23,7 @@ export function formatBytes(bytes: number, locale?: string) {
 }
 
 export function formatRelativeTime(iso: string, locale?: string) {
-  const seconds = (Date.parse(iso) - Date.now()) / 1_000;
+  const seconds = (timestamp(iso) - Date.now()) / 1_000;
   if (!Number.isFinite(seconds)) return "—";
   const units = [
     ["year", 31_536_000], ["month", 2_592_000], ["week", 604_800],
@@ -23,7 +34,7 @@ export function formatRelativeTime(iso: string, locale?: string) {
 }
 
 export function formatDateTime(iso: string, locale?: string) {
-  const date = Date.parse(iso);
+  const date = timestamp(iso);
   return Number.isFinite(date) ? new Intl.DateTimeFormat(activeLocale(locale), { dateStyle: "medium", timeStyle: "short" }).format(date) : "—";
 }
 

@@ -7,10 +7,11 @@ import { useResource } from "../../lib/useResource";
 import { FileIcon } from "../FileIcon";
 import type { ViewerControls } from "./shared";
 
-export function FallbackViewer({ meta, isLocalhost, onAction, revision, onSettled }: ViewerControls & { onSettled: () => void }) {
+export function FallbackViewer({ meta, isLocalhost, onAction, revision, gitRef, onSettled }: ViewerControls & { onSettled: () => void }) {
   const { locale, t } = useI18n();
-  const load = useCallback((signal: AbortSignal) => fetchContent(meta.path, { mode: "hex", maxBytes: 4096, signal }), [meta.path, revision]);
-  const { data, error, pending } = useResource(meta.path, load);
+  const load = useCallback((signal: AbortSignal) => fetchContent(meta.path, { mode: "hex", maxBytes: 4096, signal, gitRef }),
+    [meta.path, revision, gitRef]);
+  const { data, error, pending } = useResource(JSON.stringify([meta.path, gitRef ?? ""]), load);
   useLayoutEffect(() => { if (!pending) onSettled(); }, [pending, onSettled]);
 
   return <div className="fp-fallback">
@@ -20,8 +21,8 @@ export function FallbackViewer({ meta, isLocalhost, onAction, revision, onSettle
       <p>{formatBytes(meta.size, locale)} <span aria-hidden>·</span> {meta.mimeType || "application/octet-stream"}</p>
       <p>{t("fallback.modified", { date: formatDateTime(meta.modTime, locale) })}</p>
       <div className="fp-fallback-actions" data-no-print="true">
-        <a className="fp-button fp-primary" href={rawFileUrl(meta.path, { download: true })}><Download size={14} /> {t("topbar.download")}</a>
-        {isLocalhost && <>
+        <a className="fp-button fp-primary" href={rawFileUrl(meta.path, { download: true, gitRef })}><Download size={14} /> {t("topbar.download")}</a>
+        {isLocalhost && !gitRef && <>
           <button className="fp-button" type="button" onClick={() => onAction("open")}><ExternalLink size={14} /> {t("topbar.open")}</button>
           <button className="fp-button" type="button" onClick={() => onAction("reveal")}><FolderOpen size={14} /> {t("topbar.reveal")}</button>
         </>}

@@ -81,25 +81,27 @@ const components: Components = {
     return <FencedCode source={source} language={name} onCopy={onCopy} />;
   },
   img({ node: _node, src, ...props }) {
-    const { meta, revision } = useContext(MarkdownContext)!;
+    const { meta, revision, gitRef } = useContext(MarkdownContext)!;
     if (src && !/^(?:https?:|data:|\/)/i.test(src)) {
       const [reference, fragment] = src.split("#", 2);
       const path = localPath(meta.path, reference.split("?", 1)[0]);
-      src = path ? rawFileUrl(path, { rev: revision }) + (fragment ? `#${fragment}` : "") : undefined;
+      src = path ? rawFileUrl(path, { rev: revision, gitRef }) + (fragment ? `#${fragment}` : "") : undefined;
     }
     return <img {...props} src={src || undefined} />;
   },
   a({ node: _node, href, children, ...props }) {
-    const { meta, onNavigate } = useContext(MarkdownContext)!;
-    return <a {...props} href={href} onClick={(event) => {
+    const { meta, gitRef, onNavigate } = useContext(MarkdownContext)!;
+    const local = href && !href.startsWith("#") && !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href);
+    const [reference, anchor] = (href ?? "").split("#", 2);
+    const path = local ? localPath(meta.path, reference.split("?", 1)[0]) : undefined;
+    const target = gitRef && path ? `?${new URLSearchParams({ path, ref: gitRef })}${anchor ? `#${anchor}` : ""}` : href;
+    return <a {...props} href={target} onClick={(event) => {
       if (!href || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       if (href.startsWith("#")) {
         event.preventDefault();
         scrollToAnchor(href.slice(1));
-      } else if (!/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) {
+      } else if (local) {
         event.preventDefault();
-        const [reference, anchor] = href.split("#", 2);
-        const path = localPath(meta.path, reference.split("?", 1)[0]);
         if (path === meta.path && anchor) scrollToAnchor(anchor);
         else if (path !== undefined) onNavigate(path, anchor);
       }

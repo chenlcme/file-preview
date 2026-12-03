@@ -405,37 +405,46 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer file.Close()
-		switch entry.Kind {
-		case "image", "video", "audio", "pdf", "binary":
-			result.IsBinary = true
-		default:
-			if info.Size() > lineCountMax {
-				sample, err := readSample(file)
-				if err != nil {
-					writeFileError(w, err)
-					return
-				}
-				_, result.IsBinary = textPrefix(sample, true)
-			} else {
-				data, err := io.ReadAll(io.LimitReader(file, lineCountMax+1))
-				if err != nil {
-					writeFileError(w, err)
-					return
-				}
-				complete := len(data) <= lineCountMax
-				_, result.IsBinary = textPrefix(data, !complete)
-				if complete && !result.IsBinary && len(data) > 0 {
-					result.LineCount = bytes.Count(data, []byte{'\n'})
-					if data[len(data)-1] != '\n' {
-						result.LineCount++
-					}
-				}
-			}
+		data, err := io.ReadAll(io.LimitReader(file, metaReadLimit(info.Size(), entry.Kind)))
+		if err != nil {
+			writeFileError(w, err)
+			return
 		}
+		result.measure(data)
 		result.SiblingImages = s.siblingImages(path.Dir(rel), s.showHidden(r))
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, result)
+}
+
+func metaReadLimit(size int64, kind string) int64 {
+	if size > lineCountMax || binaryKind(kind) {
+		return sniffBytes
+	}
+	return lineCountMax + 1
+}
+
+func binaryKind(kind string) bool {
+	switch kind {
+	case "image", "video", "audio", "pdf", "binary":
+		return true
+	}
+	return false
+}
+
+func (m *fileMeta) measure(data []byte) {
+	if binaryKind(m.Kind) {
+		m.IsBinary = true
+		return
+	}
+	truncated := int64(len(data)) < m.Size || len(data) > lineCountMax
+	_, m.IsBinary = textPrefix(data, truncated)
+	if !truncated && !m.IsBinary && len(data) > 0 {
+		m.LineCount = bytes.Count(data, []byte{'\n'})
+		if data[len(data)-1] != '\n' {
+			m.LineCount++
+		}
+	}
 }
 
 func (s *Server) isRegular(rel string) bool {
@@ -495,7 +504,7 @@ func textPrefix(data []byte, truncated bool) ([]byte, bool) {
 	return data, true
 }
 
-func (s *Server) content(w http.ResponseWriter, r *http.Request) {
+func contentLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
 	params := r.URL.Query()
 	mode := params.Get("mode")
 	fallback, maximum := defaultTextBytes, maxTextBytes
@@ -505,14 +514,22 @@ func (s *Server) content(w http.ResponseWriter, r *http.Request) {
 		fallback, maximum = defaultHexBytes, maxHexBytes
 	default:
 		writeError(w, http.StatusBadRequest, "invalid content mode")
-		return
+		return 0, false
 	}
 	maxBytes, err := boundedInt(params.Get("maxBytes"), fallback, maximum)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid maxBytes")
+		return 0, false
+	}
+	return maxBytes, true
+}
+
+func (s *Server) content(w http.ResponseWriter, r *http.Request) {
+	maxBytes, ok := contentLimit(w, r)
+	if !ok {
 		return
 	}
-	name, rel, err := s.resolve(params.Get("path"))
+	name, rel, err := s.resolve(r.URL.Query().Get("path"))
 	if err != nil {
 		writeFileError(w, err)
 		return
@@ -534,10 +551,13 @@ func (s *Server) content(w http.ResponseWriter, r *http.Request) {
 		writeFileError(w, err)
 		return
 	}
-	data = data[:min(len(data), maxBytes)]
+	writeContent(w, r, rel, info.Size(), sample, data[:min(len(data), maxBytes)], truncated)
+}
+
+func writeContent(w http.ResponseWriter, r *http.Request, rel string, size int64, sample, data []byte, truncated bool) {
 	preview, binary := textPrefix(data, truncated)
 	content := string(preview)
-	if mode == "hex" {
+	if r.URL.Query().Get("mode") == "hex" {
 		content = hex.Dump(data)
 	}
 	writeJSON(w, http.StatusOK, struct {
@@ -547,7 +567,7 @@ func (s *Server) content(w http.ResponseWriter, r *http.Request) {
 		Truncated bool   `json:"truncated"`
 		MIMEType  string `json:"mimeType"`
 		IsBinary  bool   `json:"isBinary"`
-	}{rel, content, info.Size(), truncated, classify(strings.ToLower(path.Ext(rel)), sample).mimeType, binary})
+	}{rel, content, size, truncated, classify(strings.ToLower(path.Ext(rel)), sample).mimeType, binary})
 }
 
 func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
@@ -567,6 +587,10 @@ func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
 		writeFileError(w, err)
 		return
 	}
+	serveRaw(w, r, rel, sample, info.ModTime(), file)
+}
+
+func serveRaw(w http.ResponseWriter, r *http.Request, rel string, sample []byte, modTime time.Time, reader io.ReadSeeker) {
 	kind := classify(strings.ToLower(path.Ext(rel)), sample)
 	w.Header().Set("Content-Type", kind.mimeType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -590,5 +614,5 @@ func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Disposition", disposition)
 	}
-	http.ServeContent(w, r, filename, info.ModTime(), file)
+	http.ServeContent(w, r, filename, modTime, reader)
 }

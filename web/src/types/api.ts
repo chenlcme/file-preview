@@ -11,6 +11,7 @@ export interface AppConfig {
   showHiddenExplicit?: boolean;
   isLocalhost: boolean;
   version: string;
+  git?: boolean;
 }
 
 export interface FileEntry {
@@ -43,7 +44,7 @@ export interface FileContent {
 }
 
 export interface WatchEvent {
-  type: "write" | "create" | "remove" | "rename";
+  type: "write" | "create" | "remove" | "rename" | "git";
   path: string;
   isDir: boolean;
   ts: number;
@@ -61,7 +62,122 @@ export type ThemeMode = "light" | "dark" | "system";
 export type AccentTheme = "sage" | "graphite" | "blue" | "amber";
 export type SidebarPosition = "left" | "right";
 export type MarkdownWidth = "full" | "comfortable" | "wide";
-export type ViewerMode = "rendered" | "source" | "split" | "tree" | "table" | "preview";
+export type ViewerMode = "rendered" | "source" | "split" | "tree" | "table" | "preview" | "diff";
+export type SidebarTab = "files" | "changes" | "history";
+export type DiffScope = "unstaged" | "staged" | "commit";
+export type DiffLayout = "unified" | "split";
+
+export interface GitChangeEntry {
+  path: string;
+  oldPath?: string;
+  status: string;
+  indexCode?: string;
+  workCode?: string;
+}
+
+export interface GitStatus {
+  branch: string;
+  detached: boolean;
+  unborn?: boolean;
+  head: string;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  staged: GitChangeEntry[];
+  unstaged: GitChangeEntry[];
+  untracked: GitChangeEntry[];
+  conflicted: GitChangeEntry[];
+  fileStatus: Record<string, string>;
+  dirStatus: Record<string, string>;
+  ignored: string[];
+  counts: { staged: number; unstaged: number; untracked: number; conflicted: number; total: number };
+}
+
+export interface GitDiffLine {
+  type: "context" | "add" | "delete";
+  oldLine?: number;
+  newLine?: number;
+  content: string;
+}
+
+export interface GitDiffHunk {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  header: string;
+  lines: GitDiffLine[];
+}
+
+export interface GitDiff {
+  path: string;
+  oldPath?: string;
+  scope: DiffScope;
+  ref?: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  isBinary: boolean;
+  isImage: boolean;
+  oldSize?: number;
+  newSize?: number;
+  oldRef?: string;
+  newRef?: string;
+  truncated: boolean;
+  hunks: GitDiffHunk[];
+}
+
+export interface GitFileCommit {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  authorName: string;
+  authorDate: string;
+}
+
+export interface GitCommitSummary extends GitFileCommit {
+  body: string;
+  authorEmail: string;
+  refs: string[];
+  parents: string[];
+}
+
+export interface GitCommitFile {
+  path: string;
+  oldPath?: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  isBinary: boolean;
+}
+
+export interface GitCommitDetail {
+  commit: GitCommitSummary;
+  files: GitCommitFile[];
+  stats: { files: number; additions: number; deletions: number };
+}
+
+export interface GitFileSummary {
+  path: string;
+  status: string;
+  commit: GitFileCommit | null;
+}
+
+export interface GitBlameCommit {
+  hash: string;
+  shortHash: string;
+  authorName: string;
+  authorDate: string;
+  summary: string;
+  uncommitted: boolean;
+}
+
+export interface GitBlame {
+  supported: boolean;
+  reason?: string;
+  commits: Record<string, GitBlameCommit>;
+  lines: string[];
+}
 
 export interface UserSettings {
   language: LanguageMode;

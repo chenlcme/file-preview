@@ -1,8 +1,12 @@
-import { PanelRightClose } from "lucide-react";
+import { History, PanelRightClose } from "lucide-react";
+import { useCallback } from "react";
 import type { RefObject } from "react";
-import { formatBytes, formatDateTime } from "../lib/fileTypes";
+import { fetchGitFileSummary } from "../lib/api";
+import { formatBytes, formatDateTime, formatRelativeTime } from "../lib/fileTypes";
 import { useI18n } from "../lib/i18n";
+import { useResource } from "../lib/useResource";
 import type { FileMeta, TocHeading } from "../types/api";
+import { GitStatusBadge } from "./GitStatusBadge";
 
 export interface ImageDimensions {
   width: number;
@@ -12,6 +16,12 @@ export interface ImageDimensions {
 interface InfoDrawerProps {
   open: boolean;
   meta?: FileMeta;
+  gitEnabled?: boolean;
+  gitRevision?: number;
+  gitStatus?: string;
+  gitRef?: string;
+  onOpenCommit?: (hash: string) => void;
+  onViewFileHistory?: (path: string) => void;
   localhost: boolean;
   headings: readonly TocHeading[];
   dimensions?: ImageDimensions;
@@ -19,8 +29,14 @@ interface InfoDrawerProps {
   onClose: () => void;
 }
 
-export function InfoDrawer({ open, meta, localhost, headings, dimensions, scrollRef, onClose }: InfoDrawerProps) {
+export function InfoDrawer({ open, meta, localhost, headings, dimensions, scrollRef, onClose,
+  gitEnabled, gitRevision, gitStatus, gitRef, onOpenCommit, onViewFileHistory }: InfoDrawerProps) {
   const { locale, t } = useI18n();
+  const gitPath = open && gitEnabled && meta && !meta.isDir && !gitRef ? meta.path : "";
+  const load = useCallback((signal: AbortSignal) => fetchGitFileSummary(gitPath, signal), [gitPath]);
+  const { data: summary, error, pending } = useResource(gitPath ? JSON.stringify([gitPath, gitRevision]) : null, load);
+  const status = summary?.status || gitStatus;
+  const commit = summary?.commit;
   const fields: [string, string][] = [];
   if (meta) {
     fields.push([t("info.field.name"), meta.name], [t("info.field.relPath"), meta.path || "."]);
@@ -80,6 +96,26 @@ export function InfoDrawer({ open, meta, localhost, headings, dimensions, scroll
             </dl>
           ) : <p className="text-sm text-[var(--muted)]">{t("info.empty")}</p>}
         </section>
+        {gitPath && <section className="drawer-section git-info">
+          <h3>{t("git.info.title")}{status && <GitStatusBadge status={status} />}</h3>
+          {pending && <p className="git-info-meta" role="status">{t("git.info.loading")}</p>}
+          {error && <p className="fp-error" role="alert">{error}</p>}
+          {commit && <>
+            <div className="git-info-meta">
+              <button type="button" className="git-hash-pill" title={commit.hash} disabled={!onOpenCommit}
+                onClick={() => onOpenCommit?.(commit.hash)}>{commit.shortHash}</button>
+              <span>{commit.authorName}</span>
+              <time dateTime={commit.authorDate} title={formatDateTime(commit.authorDate, locale)}>
+                {formatRelativeTime(commit.authorDate, locale)}
+              </time>
+            </div>
+            <p className="git-info-subject">{commit.subject}</p>
+          </>}
+          {summary && !commit && <p className="git-info-meta">{t(status === "?" ? "git.status.untracked" : "git.history.empty")}</p>}
+          <button type="button" className="fp-button" disabled={!onViewFileHistory} onClick={() => onViewFileHistory?.(gitPath)}>
+            <History size={14} aria-hidden />{t("git.info.viewHistory")}
+          </button>
+        </section>}
       </div>
     </aside>
   );

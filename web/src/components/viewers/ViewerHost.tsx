@@ -36,13 +36,13 @@ const rawViewers = new Set(["image", "svg", "video", "audio", "pdf"]);
 
 export function ViewerHost({ mode, onNavigate, onText, onToc, onDimensions, onTruncated, onSettled, ...controls }: ViewerHostProps) {
   const { t } = useI18n();
-  const { meta, revision } = controls;
+  const { meta, revision, gitRef } = controls;
   const raw = rawViewers.has(meta.kind);
   const fallback = !meta.kind || meta.kind === "binary" || (meta.isBinary && !raw);
-  const load = useCallback((signal: AbortSignal) => fetchContent(meta.path, { signal }), [meta.path, revision]);
+  const load = useCallback((signal: AbortSignal) => fetchContent(meta.path, { signal, gitRef }), [meta.path, gitRef, revision]);
   // Retain textual HTML and SVG for the global Copy command while showing their raw previews.
   const needsText = !fallback && !meta.isBinary && (!raw || meta.kind === "svg");
-  const { data, error, pending } = useResource(needsText ? meta.path : null, load);
+  const { data, error, pending } = useResource(needsText ? JSON.stringify([meta.path, gitRef ?? ""]) : null, load);
   const unexpectedBinary = data?.isBinary === true;
   const content = unexpectedBinary ? undefined : data;
   const useFallback = fallback || (unexpectedBinary && !raw);
@@ -64,12 +64,12 @@ export function ViewerHost({ mode, onNavigate, onText, onToc, onDimensions, onTr
     if (useFallback) return <FallbackViewer {...controls} onSettled={onSettled} />;
     switch (meta.kind) {
       case "image":
-        return <ImageViewer meta={meta} revision={revision} onDimensions={onDimensions} onNavigate={onNavigate} onSettled={onSettled} />;
+        return <ImageViewer meta={meta} revision={revision} gitRef={gitRef} onDimensions={onDimensions} onNavigate={onNavigate} onSettled={onSettled} />;
       case "video": case "audio":
-        return <MediaViewer meta={meta} revision={revision} onDimensions={onDimensions} onSettled={onSettled} />;
+        return <MediaViewer meta={meta} revision={revision} gitRef={gitRef} onDimensions={onDimensions} onSettled={onSettled} />;
       case "pdf":
         return <Suspense fallback={<p className="main-message" role="status">{t("viewer.loadingPdf")}</p>}>
-          <PdfViewer meta={meta} revision={revision} onSettled={onSettled} />
+          <PdfViewer meta={meta} revision={revision} gitRef={gitRef} onSettled={onSettled} />
         </Suspense>;
       case "html":
         return <HtmlViewer {...controls} mode={mode} content={content} error={error} pending={pending} onSettled={onSettled} />;

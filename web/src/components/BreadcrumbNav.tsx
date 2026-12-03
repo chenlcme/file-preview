@@ -1,16 +1,21 @@
 import { ArrowLeft, Check, ChevronDown, ChevronRight } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { fetchTree } from "../lib/api";
+import { shortGitRef } from "../lib/fileTypes";
 import { useI18n } from "../lib/i18n";
 import { useResource } from "../lib/useResource";
-import type { AppConfig, FileEntry, FileMeta } from "../types/api";
+import type { AppConfig, FileEntry, FileMeta, GitStatus } from "../types/api";
 import { FileIcon } from "./FileIcon";
+import { buildDirSummaries, getEntryGitStatus, GitDirBadges, GitStatusBadge } from "./GitStatusBadge";
 
 interface BreadcrumbNavProps {
   config: AppConfig;
   contextPath: string;
+  commitRef?: string;
+  gitStatus?: GitStatus;
   activeMeta?: FileMeta;
+  isDiff?: boolean;
   hidden: boolean;
   ignoreNoise: boolean;
   treeRevision: number;
@@ -31,7 +36,10 @@ function parentDir(path: string) {
 export function BreadcrumbNav({
   config,
   contextPath,
+  commitRef,
+  gitStatus,
   activeMeta,
+  isDiff,
   hidden,
   ignoreNoise,
   treeRevision,
@@ -42,10 +50,10 @@ export function BreadcrumbNav({
   const [activeIndex, setActiveIndex] = useState(0);
   const popoverRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const dirSummaries = useMemo(() => buildDirSummaries(gitStatus), [gitStatus]);
 
   const segments = contextPath ? contextPath.split("/") : [];
-  const activeFilePath = activeMeta && !activeMeta.isDir ? activeMeta.path : "";
-  const isFileLeaf = Boolean(activeFilePath) && segments.length > 0;
+  const activeFilePath = isDiff ? contextPath : activeMeta && !activeMeta.isDir ? activeMeta.path : "";
 
   const load = useCallback(
     (signal: AbortSignal) => fetchTree(menu?.browsePath ?? "", hidden, signal, ignoreNoise),
@@ -156,10 +164,18 @@ export function BreadcrumbNav({
           <ChevronDown size={12} className="crumb-caret" aria-hidden />
         </button>
 
+        {commitRef && <span className="crumb-group">
+          <ChevronRight size={13} aria-hidden />
+          <span className="crumb current-crumb" aria-current="page" title={commitRef}>
+            <span className="truncate">{t("git.commit.breadcrumb", { ref: shortGitRef(commitRef) })}</span>
+          </span>
+        </span>}
         {segments.map((segment, index) => {
           const segPath = segments.slice(0, index + 1).join("/");
           const isLast = index === segments.length - 1;
-          const browsePath = isLast && isFileLeaf ? parentDir(segPath) : segPath;
+          const isFile = segPath === activeFilePath;
+          const { ignored, toneClass } = getEntryGitStatus({ path: segPath, isDir: !isFile }, gitStatus, dirSummaries);
+          const browsePath = isFile ? parentDir(segPath) : segPath;
           const key = `seg:${index}:${segPath}`;
           const open = menu?.key === key;
           return (
@@ -175,7 +191,7 @@ export function BreadcrumbNav({
                 aria-haspopup="menu"
                 onClick={(event) => openForSegment(key, browsePath, event.currentTarget)}
               >
-                <span className="truncate">{segment}</span>
+                <span className={`truncate ${ignored ? "git-tone-muted" : toneClass}`}>{segment}</span>
                 <ChevronDown size={12} className="crumb-caret" aria-hidden />
               </button>
             </span>
@@ -215,6 +231,7 @@ export function BreadcrumbNav({
             )}
             <ul ref={listRef} className="crumb-dropdown-list">
               {entries.map((entry, index) => {
+                const { ignored, summary, fileStatus, toneClass } = getEntryGitStatus(entry, gitStatus, dirSummaries);
                 const isActive = entry.path === activeFilePath ||
                   (entry.isDir && Boolean(contextPath) && (contextPath === entry.path || contextPath.startsWith(`${entry.path}/`)));
                 return (
@@ -222,12 +239,14 @@ export function BreadcrumbNav({
                     <button
                       type="button"
                       role="menuitem"
-                      className={`crumb-dropdown-item ${index === activeIndex ? "is-highlighted" : ""} ${isActive ? "is-active" : ""}`}
+                      className={`crumb-dropdown-item ${index === activeIndex ? "is-highlighted" : ""} ${isActive ? "is-active" : ""} ${ignored ? "is-git-ignored" : ""}`}
                       onMouseEnter={() => setActiveIndex(index)}
                       onClick={() => pickEntry(entry)}
                     >
-                      <FileIcon entry={entry} size={15} />
-                      <span className="truncate">{entry.name}</span>
+                      <FileIcon entry={entry} size={15} className={entry.isDir ? toneClass : undefined} />
+                      <span className={`truncate ${toneClass}`}>{entry.name}</span>
+                      {summary && <GitDirBadges summary={summary} />}
+                      {fileStatus && <GitStatusBadge status={fileStatus} />}
                       {entry.isDir ? (
                         <ChevronRight size={13} className="crumb-item-trailing" aria-hidden />
                       ) : entry.path === activeFilePath ? (

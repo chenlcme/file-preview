@@ -1,16 +1,20 @@
 import { ChevronRight, Eye, EyeOff, FolderOpen, PanelLeftClose, PanelRightClose, Search } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import type { KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { fetchTree } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { readPreference, writePreference } from "../lib/storage";
 import { useResource } from "../lib/useResource";
-import type { AppConfig } from "../types/api";
+import type { AppConfig, DiffScope, GitChangeEntry, GitStatus, SidebarTab } from "../types/api";
 import { FileIcon } from "./FileIcon";
+import { GitChangesPane } from "./GitChangesPane";
+import { buildDirSummaries, getEntryGitStatus, GitDirBadges, GitStatusBadge } from "./GitStatusBadge";
+import type { DirGitSummary } from "./GitStatusBadge";
 
 const widthKey = "fp-sidebar-width";
 const minWidth = 200;
 const maxWidth = 460;
+const tabs: readonly SidebarTab[] = ["files", "changes", "history"];
 const clampWidth = (width: number) => Math.min(maxWidth, Math.max(minWidth, Math.round(width)));
 
 function initialWidth() {
@@ -26,6 +30,13 @@ interface SidebarProps {
   position: "left" | "right";
   selectedPath: string;
   treeRevision: number;
+  gitStatus?: GitStatus;
+  gitStatusError?: string;
+  activeTab: SidebarTab;
+  onTabChange: (tab: SidebarTab) => void;
+  selectedDiff?: { path: string; scope: DiffScope };
+  onSelectDiff: (entry: GitChangeEntry, scope: DiffScope) => void;
+  historyPane?: ReactNode;
   onSelect: (path: string) => void;
   onToggle: () => void;
   onToggleHidden: () => void;
@@ -33,6 +44,8 @@ interface SidebarProps {
 }
 
 interface TreeProps {
+  gitStatus?: GitStatus;
+  dirSummaries: Record<string, DirGitSummary>;
   hidden: boolean;
   ignoreNoise: boolean;
   selectedPath: string;
@@ -43,7 +56,7 @@ interface TreeProps {
 }
 
 function TreeBranch({ path, ...props }: TreeProps & { path: string }) {
-  const { hidden, ignoreNoise, treeRevision, selectedPath, expanded, onExpand, onSelect } = props;
+  const { hidden, ignoreNoise, treeRevision, selectedPath, expanded, onExpand, onSelect, gitStatus, dirSummaries } = props;
   const { t } = useI18n();
   const load = useCallback((signal: AbortSignal) => {
     // treeRevision invalidates this loader for each mounted branch.
@@ -60,12 +73,13 @@ function TreeBranch({ path, ...props }: TreeProps & { path: string }) {
     <ul className={path ? "tree-branch tree-nested" : "tree-branch"}>
       {entries.map((entry) => {
         const open = expanded.has(entry.path);
+        const { ignored, summary, fileStatus, toneClass } = getEntryGitStatus(entry, gitStatus, dirSummaries);
         return (
           <li key={entry.path}>
-            <div className={`tree-row ${!entry.isDir && entry.path === selectedPath ? "is-selected" : ""}`}>
+            <div className={`tree-row ${!entry.isDir && entry.path === selectedPath ? "is-selected" : ""} ${ignored ? "is-git-ignored" : ""}`}>
               {entry.isDir ? (
                 <button
-                  className="tree-entry tree-folder"
+                  className={`tree-entry tree-folder ${toneClass}`}
                   type="button"
                   title={entry.path}
                   aria-expanded={open}
@@ -75,7 +89,8 @@ function TreeBranch({ path, ...props }: TreeProps & { path: string }) {
                     <ChevronRight size={13} className={open ? "rotate-90" : ""} />
                   </span>
                   <FileIcon entry={entry} open={open} />
-                  <span className="truncate">{entry.name}</span>
+                  <span className={`tree-name truncate ${toneClass}`}>{entry.name}</span>
+                  {summary && <GitDirBadges summary={summary} />}
                 </button>
               ) : (
                 <>
@@ -88,7 +103,8 @@ function TreeBranch({ path, ...props }: TreeProps & { path: string }) {
                     onClick={() => onSelect(entry.path)}
                   >
                     <FileIcon entry={entry} open={false} />
-                    <span className="truncate">{entry.name}</span>
+                    <span className={`tree-name truncate ${toneClass}`}>{entry.name}</span>
+                    {fileStatus && <GitStatusBadge status={fileStatus} />}
                   </button>
                 </>
               )}
@@ -109,6 +125,13 @@ export function Sidebar({
   position,
   selectedPath,
   treeRevision,
+  gitStatus,
+  gitStatusError,
+  activeTab,
+  onTabChange,
+  selectedDiff,
+  onSelectDiff,
+  historyPane,
   onSelect,
   onToggle,
   onToggleHidden,
@@ -117,6 +140,7 @@ export function Sidebar({
   const { t } = useI18n();
   const [width, setWidth] = useState(initialWidth);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const dirSummaries = useMemo(() => buildDirSummaries(config.git ? gitStatus : undefined), [config.git, gitStatus]);
 
   useEffect(() => writePreference(widthKey, String(width)), [width]);
   useEffect(() => {
@@ -138,6 +162,21 @@ export function Sidebar({
       else next.add(path);
       return next;
     });
+  }
+
+  function moveTab(event: KeyboardEvent<HTMLDivElement>) {
+    const current = tabs.indexOf(activeTab);
+    let next: number;
+    switch (event.key) {
+      case "ArrowRight": next = (current + 1) % tabs.length; break;
+      case "ArrowLeft": next = (current + tabs.length - 1) % tabs.length; break;
+      case "Home": next = 0; break;
+      case "End": next = tabs.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    onTabChange(tabs[next]);
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   }
 
   function resizeWithKeyboard(event: KeyboardEvent<HTMLDivElement>) {
@@ -178,21 +217,36 @@ export function Sidebar({
           </button>
         </div>
       </div>
-      <div className="sidebar-controls">
-        <button type="button" className="search-trigger" onClick={onSearch}>
-          <Search size={15} aria-hidden />
-          <span>{t("sidebar.searchFiles")}</span>
-          <kbd>{/Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘" : "Ctrl"} K</kbd>
-        </button>
+      {config.git && <div className="segmented sidebar-tabs" role="tablist" aria-label={t("sidebar.label")} onKeyDown={moveTab}>
+        {tabs.map((tab) => <button type="button" role="tab" key={tab} id={`fp-tab-${tab}`}
+          aria-selected={activeTab === tab} aria-controls="fp-sidebar-panel" tabIndex={activeTab === tab ? 0 : -1}
+          onClick={() => onTabChange(tab)}>
+          {t(`git.tab.${tab}`)}
+          {tab === "changes" && gitStatus && gitStatus.counts.total > 0 && <span className="git-count">{gitStatus.counts.total}</span>}
+        </button>)}
+      </div>}
+      <div className="sidebar-panel" id="fp-sidebar-panel" role={config.git ? "tabpanel" : undefined}
+        aria-labelledby={config.git ? `fp-tab-${activeTab}` : undefined}>
+        {(!config.git || activeTab === "files") && <>
+          <div className="sidebar-controls">
+            <button type="button" className="search-trigger" onClick={onSearch}>
+              <Search size={15} aria-hidden />
+              <span>{t("sidebar.searchFiles")}</span>
+              <kbd>{/Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘" : "Ctrl"} K</kbd>
+            </button>
+          </div>
+          <nav aria-label={t("sidebar.treeLabel")} className="sidebar-tree">
+            {open && <TreeBranch
+              path="" hidden={hidden} ignoreNoise={ignoreNoise} selectedPath={selectedPath} treeRevision={treeRevision}
+              expanded={expanded} onExpand={toggleFolder} onSelect={onSelect} gitStatus={config.git ? gitStatus : undefined}
+              dirSummaries={dirSummaries}
+            />}
+          </nav>
+        </>}
+        {config.git && activeTab === "changes" && <GitChangesPane status={gitStatus} loading={!gitStatus && !gitStatusError}
+          error={gitStatusError} selectedDiff={selectedDiff} onSelectDiff={onSelectDiff} onOpenFile={onSelect} />}
+        {config.git && activeTab === "history" && historyPane}
       </div>
-      <nav aria-label={t("sidebar.treeLabel")} className="sidebar-tree">
-        {open && (
-          <TreeBranch
-            path="" hidden={hidden} ignoreNoise={ignoreNoise} selectedPath={selectedPath} treeRevision={treeRevision}
-            expanded={expanded} onExpand={toggleFolder} onSelect={onSelect}
-          />
-        )}
-      </nav>
       <div
         className="sidebar-resizer" role="separator" aria-label={t("sidebar.resize")}
         aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={maxWidth}

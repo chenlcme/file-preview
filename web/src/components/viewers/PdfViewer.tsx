@@ -14,8 +14,8 @@ const supportFiles = import.meta.env.DEV ? "/node_modules/pdfjs-dist/" : `${impo
 
 export function PdfViewer(props: PdfViewerProps) {
   const { t } = useI18n();
-  const { meta, revision, onSettled } = props;
-  const url = rawFileUrl(meta.path, { rev: revision });
+  const { meta, revision, gitRef, onSettled } = props;
+  const url = rawFileUrl(meta.path, { rev: revision, gitRef });
   const [loaded, setLoaded] = useState<{ url: string; doc: PDFDocumentProxy }>();
   const [failure, setFailure] = useState<string>();
   const [requestedPage, setRequestedPage] = useState(1);
@@ -152,7 +152,7 @@ export function PdfViewer(props: PdfViewerProps) {
       </>}
       <span className="fp-spacer" />
       <a className="fp-button" href={url} target="_blank" rel="noopener noreferrer" title={t("pdf.printTitle")}><Printer size={14} /> {t("pdf.print")}</a>
-      <a className="fp-button" href={rawFileUrl(meta.path, { download: true })}><Download size={14} /> {t("topbar.download")}</a>
+      <a className="fp-button" href={rawFileUrl(meta.path, { download: true, gitRef })}><Download size={14} /> {t("topbar.download")}</a>
     </div>
     {failed ? <PdfNativePreview {...props} /> : <div className="fp-pdf-stage" ref={stageRef} aria-busy={!ready}>
       {!rendered && <p className="fp-notice" role="status">{t("pdf.loading")}</p>}
