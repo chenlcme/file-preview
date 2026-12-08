@@ -8,6 +8,8 @@
 
 `fp` (`file-preview`) is a fast, zero-dependency, single-binary web workbench for inspecting local files offline with live reload.
 
+> If you are unsatisfied with built-in local file browsing or HTML preview in Agent Desktop apps, `fp` works well as a lightweight, browser-based replacement for inspecting projects, Markdown, diffs, and live HTML pages.
+
 ![fp demo](./docs/demo.gif)
 
 ---
