@@ -5,13 +5,35 @@ export type ViewerKind =
 export interface AppConfig {
   rootName: string;
   rootPath?: string;
-  mode: "dir" | "file";
+  mode: "dir" | "file" | "hub";
+  daemon?: boolean;
+  workspaceId?: string;
   initialPath: string;
   showHidden: boolean;
   showHiddenExplicit?: boolean;
   isLocalhost: boolean;
   version: string;
   git?: boolean;
+}
+
+export interface WorkspaceInfo {
+  id: string;
+  rootName: string;
+  rootPath?: string;
+  url: string;
+  git?: boolean;
+  exists: boolean;
+  active: boolean;
+  watching: boolean;
+  sseClients: number;
+  lastAccessed: string;
+}
+
+export interface WorkspacesResponse {
+  daemon: boolean;
+  version: string;
+  port: number;
+  workspaces: WorkspaceInfo[];
 }
 
 export interface FileEntry {

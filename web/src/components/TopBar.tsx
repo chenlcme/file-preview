@@ -9,8 +9,10 @@ import { useI18n } from "../lib/i18n";
 import { useTheme } from "../lib/theme";
 import type { AppConfig, FileMeta, GitStatus, ThemeMode, ViewerMode } from "../types/api";
 import { BreadcrumbNav } from "./BreadcrumbNav";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 interface TopBarProps {
+  onSwitchWorkspace?: (id: string | null) => void;
   config: AppConfig;
   contextPath: string;
   activeMeta?: FileMeta;
@@ -76,6 +78,10 @@ export function TopBar(props: TopBarProps) {
             controls="fp-sidebar" onClick={props.onToggleSidebar}>
             <PanelLeftOpen size={17} />
           </IconButton>
+        )}
+        {props.config.daemon && props.onSwitchWorkspace && (
+          <WorkspaceSwitcher currentWorkspaceId={props.config.workspaceId} isLocalhost={props.config.isLocalhost}
+            onSwitchWorkspace={props.onSwitchWorkspace} />
         )}
         <BreadcrumbNav
           config={props.config}

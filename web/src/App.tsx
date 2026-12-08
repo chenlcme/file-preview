@@ -9,10 +9,11 @@ import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { TopBar } from "./components/TopBar";
+import { WorkspaceHub } from "./components/WorkspaceHub";
 import { CommitDetailView } from "./components/viewers/CommitDetailView";
 import { DiffViewer } from "./components/viewers/DiffViewer";
 import { ViewerHost } from "./components/viewers/ViewerHost";
-import { fetchConfig, fetchGitStatus, fetchMeta, fetchTree, triggerAction, useLiveReload } from "./lib/api";
+import { fetchConfig, fetchGitStatus, fetchMeta, fetchTree, getWorkspaceId, triggerAction, useLiveReload } from "./lib/api";
 import { defaultViewerMode, fullGitHash, shortGitRef } from "./lib/fileTypes";
 import { useI18n } from "./lib/i18n";
 import { useSettings } from "./lib/settings";
@@ -64,7 +65,10 @@ function isTyping(target: EventTarget | null) {
   );
 }
 
-function Workspace({ config }: { config: AppConfig }) {
+function Workspace({ config, onSwitchWorkspace }: {
+  config: AppConfig;
+  onSwitchWorkspace: (id: string | null) => void;
+}) {
   const { settings, updateSettings, loaded: settingsLoaded } = useSettings();
   const { t } = useI18n();
   const [selection, setSelection] = useState(() => readSelection(config));
@@ -414,6 +418,7 @@ function Workspace({ config }: { config: AppConfig }) {
       <div className="workspace">
         <TopBar
           config={config}
+          onSwitchWorkspace={onSwitchWorkspace}
           contextPath={contextualPath}
           activeMeta={activeMeta}
           gitRef={gitRef}
@@ -526,10 +531,46 @@ function Workspace({ config }: { config: AppConfig }) {
 export default function App() {
   const { t } = useI18n();
   const [attempt, setAttempt] = useState(0);
-  const load = useCallback((signal: AbortSignal) => fetchConfig(signal), [attempt]);
-  const config = useResource("config", load);
+  const [routeWorkspaceId, setRouteWorkspaceId] = useState(() => getWorkspaceId(window.location.pathname));
+  useEffect(() => {
+    const onPopState = () => setRouteWorkspaceId(getWorkspaceId(window.location.pathname));
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
-  if (config.data) return <Workspace config={config.data} />;
+  const navigateWorkspace = useCallback((id: string | null) => {
+    if (id === getWorkspaceId()) return;
+    window.history.pushState(null, "", id ? `/w/${id}/` : "/");
+    setRouteWorkspaceId(id);
+  }, []);
+
+  const load = useCallback((signal: AbortSignal) =>
+    fetchConfig(signal, routeWorkspaceId ? `/w/${routeWorkspaceId}/` : "/"), [routeWorkspaceId]);
+  const config = useResource(JSON.stringify(["config", routeWorkspaceId ?? "root", attempt]), load);
+
+  useLayoutEffect(() => {
+    document.title = routeWorkspaceId && config.data && config.data.mode !== "hub"
+      ? `${config.data.rootName} — fp` : t("app.title");
+  }, [config.data, routeWorkspaceId, t]);
+
+  const effectiveConfig = useMemo(() => {
+    if (!config.data || config.data.mode === "hub") return config.data;
+    const query = new URLSearchParams(window.location.search);
+    const hidden = query.get("hidden");
+    return {
+      ...config.data,
+      workspaceId: config.data.workspaceId ?? routeWorkspaceId ?? undefined,
+      mode: query.get("mode") === "file" ? "file" as const : config.data.mode,
+      ...(hidden === "0" || hidden === "1" ? { showHidden: hidden === "1", showHiddenExplicit: true } : {}),
+    };
+  }, [config.data, routeWorkspaceId]);
+
+  if (effectiveConfig?.mode === "hub") {
+    return <WorkspaceHub version={effectiveConfig.version} isLocalhost={effectiveConfig.isLocalhost}
+      onOpenWorkspace={navigateWorkspace} />;
+  }
+  if (effectiveConfig) return <Workspace key={routeWorkspaceId ?? "standalone"}
+    config={effectiveConfig} onSwitchWorkspace={navigateWorkspace} />;
 
   return (
     <main className="startup">
@@ -538,7 +579,12 @@ export default function App() {
         <>
           <h1>{t("app.loadErrorTitle")}</h1>
           <p role="alert">{config.error}</p>
-          <button type="button" onClick={() => setAttempt((value) => value + 1)}>{t("app.tryAgain")}</button>
+          <div className="hub-startup-actions">
+            <button type="button" onClick={() => setAttempt((value) => value + 1)}>{t("app.tryAgain")}</button>
+            {routeWorkspaceId !== null && <button type="button" onClick={() => navigateWorkspace(null)}>
+              {t("workspaces.back")}
+            </button>}
+          </div>
         </>
       ) : <p role="status"><LoaderCircle size={15} className="animate-spin motion-reduce:animate-none" /> {t("app.loadingWorkspace")}</p>}
     </main>

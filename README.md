@@ -15,8 +15,9 @@
 ## Features
 
 - **Zero-dependency single binary**: Go backend (`net/http` + `embed.FS`) with the React UI, KaTeX, Mermaid, Highlight.js, and `pdfjs-dist` bundled inside.
-- **Instant startup & multi-window ports**: Run `fp` on any folder or single file; defaults to `http://127.0.0.1:8765` and auto-falls back (`8766–8785`) when multiple sessions run concurrently.
-- **Live reload**: `fsnotify` watches your workspace and `.git` state (`HEAD`, `index`, refs), refreshing active previews, diffs, and status via SSE (`/api/events`) while preserving scroll position.
+- **Shared daemon & multi-workspace Hub**: Open any folder or focus on a file. `fp` starts or reuses the background daemon, registers the workspace, opens the browser, and returns immediately once the preview is ready. The Hub at `http://127.0.0.1:8765/` by default lets you switch between workspaces. The CLI finds a fallback port if the default is busy and restarts an incompatible daemon after a version change.
+- **Live reload with idle cleanup**: `fsnotify` watches your workspace and `.git` state (`HEAD`, `index`, refs), refreshing active previews, diffs, and status via SSE (`/api/events`) while preserving scroll position. With no connected preview, the watcher suspends after 5 minutes of inactivity and resumes on demand. The daemon exits after 30 minutes of inactivity by default when no previews are connected.
+- **Standalone mode**: Use `-f` / `--foreground` to run a single workspace in the foreground. Binding to a non-loopback host such as `-H 0.0.0.0` automatically uses this mode for LAN sharing.
 - **Git project support (read-only)**: Automatically detects Git repositories (including subdirectories and worktrees) with zero extra Go dependencies and silent fallback in non-Git folders:
   - Sidebar `Files / Changes / History` tabs and a bottom status bar branch + ahead/behind badge.
   - Multi-level directory and filename status coloring with per-directory change breakdown chips (`U`, `M`, `+`, `D`, `R`) and `.gitignore` dimming.
@@ -62,19 +63,40 @@ make build          # outputs ./bin/fp (optional: make install)
 ### Usage
 
 ```bash
-fp                                  # preview current directory at http://127.0.0.1:8765
-fp README.md                        # focus on a single file
-fp . -p 9000 -H 0.0.0.0 --no-open   # custom port / LAN host / headless
-fp . --hide-hidden                  # hide dotfiles and node_modules by default
+fp                                     # register the current directory, open the browser, then exit the CLI
+fp README.md                           # register the workspace, open README.md, then exit the CLI
+fp -f . -p 9000 -H 0.0.0.0 --no-open   # standalone foreground server for LAN sharing
+fp . --hide-hidden                     # hide dotfiles and node_modules by default
 ```
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
-| `-p, --port <port>` | `8765` | Listen port (auto-tries `8766–8785`, then a free port if omitted and busy) |
-| `-H, --host <host>` | `127.0.0.1` | Host interface (`0.0.0.0` enables LAN access) |
+| `-p, --port <port>` | `8765` or `$FP_PORT` | Daemon or standalone port. Falls back to another port if no port is specified and the default is busy |
+| `-H, --host <host>` | `127.0.0.1` | Listen address. A non-loopback host runs standalone in the foreground |
+| `-f, --foreground` | `false` | Run a standalone foreground process |
+| `--idle-timeout <duration>` | `30m` or `$FP_IDLE_TIMEOUT` | Daemon idle timeout. Set to `0` to disable automatic exit |
 | `--no-open` | `false` | Do not open a browser window automatically |
-| `--show-hidden` / `--hide-hidden` | `true` / `false` | Show or hide dotfiles and `node_modules` by default |
+| `--show-hidden` / `--hide-hidden` | Show | Show or hide dotfiles and `node_modules` by default |
 | `-v, --version` / `-h, --help` | — | Print version or CLI usage and exit |
+
+### Daemon & Workspace Commands
+
+```bash
+fp ls
+fp close .
+fp close --all
+fp daemon status
+```
+
+| Command | Action |
+| :--- | :--- |
+| `fp ls` | List registered workspaces and their IDs |
+| `fp close [path\|id\|--all]` | Unregister the current workspace by default, a workspace by path or ID, or all workspaces with `--all` |
+| `fp daemon start\|stop\|restart\|status` | Start, stop, restart, or check the background daemon |
+| `fp daemon logs` | Read daemon logs. Use `-f` to follow them |
+| `fp daemon install\|uninstall` | Register or remove the per-user service using macOS `launchd` or Linux `systemd --user`. The installed service runs with idle auto-exit disabled. |
+
+`FP_PORT` sets the port, `FP_IDLE_TIMEOUT` sets the daemon idle timeout, and `FP_HOME` overrides the directory for daemon state, workspace records, logs, and settings (normally `~/.config/fp`).
 
 ---
 
@@ -89,7 +111,7 @@ fp . --hide-hidden                  # hide dotfiles and node_modules by default
 | `⌘F` / `Ctrl+F`, `Esc` | Find in source / Close modal, dropdown, or drawer |
 
 - **Local settings persistence**: Preferences save atomically to `~/.config/fp/settings.json` on the host (`localStorage` fallback for remote LAN visitors).
-- **Security**: File and Git APIs are strictly read-only and enforce `PathGuard` + `os.Root` containment (including subdirectory scoping), HTML/SVG previews and historical snapshots use `Content-Security-Policy: sandbox`, and desktop actions + `PUT /api/settings` allow loopback same-origin requests only (`403` otherwise).
+- **Security**: The daemon only listens on loopback, and `/_daemon/*` requires bearer-token authentication. The browser cannot mount arbitrary paths. `DELETE /api/workspaces/<id>` requires a loopback same-origin request. File and Git APIs are strictly read-only and enforce `PathGuard` + `os.Root` containment (including subdirectory scoping), HTML/SVG previews and historical snapshots use `Content-Security-Policy: sandbox`, and desktop actions + `PUT /api/settings` allow loopback same-origin requests only (`403` otherwise).
 
 ---
 
@@ -98,13 +120,14 @@ fp . --hide-hidden                  # hide dotfiles and node_modules by default
 ```text
 .
 ├── .github/workflows/ # CI & cross-platform Release workflows
-├── cmd/fp/            # CLI entrypoint and port fallback logic
+├── cmd/fp/            # CLI entrypoint and mode selection
 ├── docs/demo.gif      # Animated feature showcase
 ├── internal/          # HTTP server, PathGuard, fsnotify SSE watcher, settings store, embed.FS
+│   └── daemon/        # Daemon management, multi-workspace router, IPC, service registration
 ├── web/               # React 19 + TypeScript + Vite + Tailwind CSS v4 frontend
 ├── install.sh         # macOS / Linux installer script
 ├── LICENSE            # MIT License
-└── Makefile           # build-web, build, test, install
+└── Makefile           # build-web, build, test, install, uninstall
 ```
 
 ```bash

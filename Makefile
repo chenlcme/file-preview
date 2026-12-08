@@ -1,9 +1,18 @@
-VERSION ?= 0.2.0
+VERSION ?= 0.3.0
+HOME_DIR := $(if $(HOME),$(HOME),$(USERPROFILE))
+INSTALL_DIR ?= $(HOME_DIR)/.local/bin
 
-.PHONY: build build-web test install
+ifeq ($(OS),Windows_NT)
+BIN_EXT := .exe
+else
+BIN_EXT :=
+endif
+BIN := bin/fp$(BIN_EXT)
+
+.PHONY: build build-web test install uninstall
 
 build: build-web
-	go build -ldflags="-s -w -X main.version=$(VERSION)" -o bin/fp ./cmd/fp
+	go build -ldflags="-s -w -X main.version=$(VERSION)" -o $(BIN) ./cmd/fp
 
 build-web:
 	cd web && bun run build
@@ -12,5 +21,8 @@ test:
 	go test -v ./...
 
 install:
-	install -d "$(shell go env GOPATH)/bin"
-	install -m 755 bin/fp "$(shell go env GOPATH)/bin/fp"
+	install -d "$(INSTALL_DIR)"
+	install -m 755 $(BIN) "$(INSTALL_DIR)/fp$(BIN_EXT)"
+
+uninstall:
+	rm -f "$(INSTALL_DIR)/fp$(BIN_EXT)"

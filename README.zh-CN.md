@@ -15,8 +15,9 @@
 ## 主要功能
 
 - **零依赖单二进制**：Go 后端（`net/http` + `embed.FS`）内置 React 前端与 KaTeX、Mermaid、Highlight.js、`pdfjs-dist` 离线渲染资源。
-- **即开即用与多开端口**：支持目录或单文件聚焦启动；默认固定 `http://127.0.0.1:8765`，同时打开多个项目时自动顺延绑定 `8766–8785`。
-- **实时热更新**：基于 `fsnotify` 监听工作区与 `.git` 状态（`HEAD`、`index`、分支引用等），通过 SSE（`/api/events`）无感刷新预览、Diff 与仓库状态，尽量保留当前滚动位置。
+- **共享后台守护进程与多工作区 Hub**：支持打开目录或聚焦单个文件。`fp` 自动启动或复用后台守护进程，注册工作区并打开浏览器，预览就绪后命令行即退出。默认可在 `http://127.0.0.1:8765/` 的 Hub 中切换工作区。默认端口被占用时自动选择备用端口，版本变更时自动重启不兼容的守护进程。
+- **实时热更新与空闲回收**：基于 `fsnotify` 监听工作区与 `.git` 状态（`HEAD`、`index`、分支引用等），通过 SSE（`/api/events`）无感刷新预览、Diff 与仓库状态，尽量保留当前滚动位置。工作区没有预览连接且空闲 5 分钟后暂停监听，按需恢复。没有任何预览连接时，守护进程默认在空闲 30 分钟后自动退出。
+- **独立前台模式**：用 `-f` / `--foreground` 在前台运行单个工作区。绑定非回环地址（如 `-H 0.0.0.0`）时自动使用此模式，可供局域网访问。
 - **Git 项目只读支持**：自动向上探测 Git 仓库（兼容子目录、单文件与 worktree），零新增 Go 依赖，非 Git 目录静默降级：
   - 侧边栏提供 `文件 / 变更 / 历史` 三段切换，底部状态栏展示当前分支与 ahead/behind 计数。
   - 层层目录图标、目录名、文件名与面包屑均按变更状态语义着色，目录右侧展示分层分类计数徽标（`U` / `M` / `+` / `D` / `R`），`.gitignore` 条目保持灰显。
@@ -62,19 +63,40 @@ make build          # 生成 ./bin/fp（可选执行 make install）
 ### 用法
 
 ```bash
-fp                                  # 预览当前目录（http://127.0.0.1:8765）
-fp README.md                        # 单文件聚焦模式打开
-fp . -p 9000 -H 0.0.0.0 --no-open   # 指定端口 / 局域网访问 / 不自动打开浏览器
-fp . --hide-hidden                  # 默认隐藏点文件与 node_modules
+fp                                     # 注册当前目录，打开浏览器后命令行退出
+fp README.md                           # 注册工作区，打开 README.md 后命令行退出
+fp -f . -p 9000 -H 0.0.0.0 --no-open   # 独立前台运行，供局域网访问，不自动打开浏览器
+fp . --hide-hidden                     # 默认隐藏点文件与 node_modules
 ```
 
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `-p, --port <port>` | `8765` | 监听端口（未指定且被占用时自动顺延尝试 `8766–8785` 再兜底空闲端口） |
-| `-H, --host <host>` | `127.0.0.1` | 绑定主机地址（设为 `0.0.0.0` 可供局域网访问） |
-| `--no-open` | `false` | 启动服务但不自动打开浏览器 |
-| `--show-hidden` / `--hide-hidden` | `true` / `false` | 默认显示或隐藏点文件与 `node_modules` |
+| `-p, --port <port>` | `8765` 或 `$FP_PORT` | 守护进程或独立模式的端口。未指定端口且默认端口被占用时自动选择备用端口 |
+| `-H, --host <host>` | `127.0.0.1` | 监听地址。绑定非回环地址时以独立前台模式运行 |
+| `-f, --foreground` | `false` | 以独立进程在前台运行 |
+| `--idle-timeout <duration>` | `30m` 或 `$FP_IDLE_TIMEOUT` | 守护进程空闲超时，设为 `0` 可禁用自动退出 |
+| `--no-open` | `false` | 不自动打开浏览器 |
+| `--show-hidden` / `--hide-hidden` | 显示 | 默认显示或隐藏点文件与 `node_modules` |
 | `-v, --version` / `-h, --help` | — | 查看版本号或命令行帮助并退出 |
+
+### 守护进程与工作区命令
+
+```bash
+fp ls
+fp close .
+fp close --all
+fp daemon status
+```
+
+| 命令 | 说明 |
+| :--- | :--- |
+| `fp ls` | 列出已注册的工作区及其 ID |
+| `fp close [path\|id\|--all]` | 默认注销当前工作区，也可按路径或 ID 注销，或用 `--all` 注销全部工作区 |
+| `fp daemon start\|stop\|restart\|status` | 启动、停止、重启守护进程或查看其状态 |
+| `fp daemon logs` | 查看守护进程日志，用 `-f` 持续输出 |
+| `fp daemon install\|uninstall` | 通过 macOS 的 `launchd` 或 Linux 的 `systemd --user` 注册或移除用户级服务。通过此方式安装的服务不会因空闲自动退出。 |
+
+`FP_PORT` 设置端口，`FP_IDLE_TIMEOUT` 设置守护进程空闲超时，`FP_HOME` 指定守护进程状态、工作区记录、日志和设置的存放目录（通常为 `~/.config/fp`）。
 
 ---
 
@@ -89,7 +111,7 @@ fp . --hide-hidden                  # 默认隐藏点文件与 node_modules
 | `⌘F` / `Ctrl+F`、`Esc` | 代码页内查找 / 关闭弹窗、下拉菜单或抽屉 |
 
 - **本地配置持久化**：本机设置原子写入 `~/.config/fp/settings.json`（局域网访客保存于各自浏览器 `localStorage`）。
-- **安全机制**：文件与 Git 接口均严格只读并通过 `PathGuard` 与 `os.Root` 拦截路径穿越、越权软链及根目录外访问；HTML/SVG 预览与历史快照强制启用 `Content-Security-Policy: sandbox`；本机桌面操作与配置写入仅限回环同源请求（非本机返回 `403`）。
+- **安全机制**：守护进程仅监听回环地址，`/_daemon/*` 接口要求 Bearer 令牌认证。浏览器不能挂载任意路径，`DELETE /api/workspaces/<id>` 仅接受回环同源请求。文件与 Git 接口均严格只读并通过 `PathGuard` 与 `os.Root` 拦截路径穿越、越权软链及根目录外访问；HTML/SVG 预览与历史快照强制启用 `Content-Security-Policy: sandbox`；本机桌面操作与配置写入仅限回环同源请求（非本机返回 `403`）。
 
 ---
 
@@ -98,13 +120,14 @@ fp . --hide-hidden                  # 默认隐藏点文件与 node_modules
 ```text
 .
 ├── .github/workflows/ # CI 自动测试与跨平台 Release 发布工作流
-├── cmd/fp/            # CLI 入口与端口自动顺延逻辑
+├── cmd/fp/            # CLI 入口与运行模式选择
 ├── docs/demo.gif      # 功能演示动画
 ├── internal/          # HTTP 服务、PathGuard 校验、fsnotify SSE、本地配置存储、embed.FS
+│   └── daemon/        # 守护进程管理、多工作区路由、IPC、服务注册
 ├── web/               # React 19 + TypeScript + Vite + Tailwind CSS v4 前端
 ├── install.sh         # macOS / Linux 一键安装脚本
 ├── LICENSE            # MIT 开源协议
-└── Makefile           # build-web、build、test、install
+└── Makefile           # build-web、build、test、install、uninstall
 ```
 
 ```bash

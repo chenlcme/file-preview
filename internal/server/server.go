@@ -9,7 +9,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chenlcme/file-preview/internal/webembed"
@@ -26,19 +29,27 @@ type Config struct {
 	Port               int
 	Version            string
 	SettingsPath       string
+	Settings           *SettingsStore
 	WebFS              fs.FS
+	LazyWatch          bool
+	Daemon             bool
+	WorkspaceID        string
 }
 
 // Server serves previews rooted at one directory and owns its filesystem watcher.
 type Server struct {
-	cfg      Config
-	guard    *PathGuard
-	root     *os.Root
-	watcher  *Watcher
-	git      *gitRepo
-	settings *SettingsStore
-	web      http.Handler
-	routes   *http.ServeMux
+	cfg          Config
+	guard        *PathGuard
+	root         *os.Root
+	watcherMu    sync.Mutex
+	watcher      *Watcher
+	closed       bool
+	activeSSE    atomic.Int64
+	lastActivity atomic.Int64
+	git          *gitRepo
+	settings     *SettingsStore
+	web          http.Handler
+	routes       *http.ServeMux
 }
 
 func NewServer(cfg Config) (*Server, error) {
@@ -60,23 +71,20 @@ func NewServer(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	settings := cfg.Settings
+	if settings == nil {
+		settings = NewSettingsStore(cfg.SettingsPath)
+	}
 	s := &Server{
 		cfg: cfg, guard: guard, root: root, git: detectGitRepo(guard.RootAbs),
-		settings: NewSettingsStore(cfg.SettingsPath),
+		settings: settings,
 		web:      http.FileServerFS(cfg.WebFS), routes: http.NewServeMux(),
 	}
-	var controlDirs []string
-	if s.git != nil {
-		controlDirs = []string{s.git.gitDir, s.git.commonDir}
-	}
-	s.watcher, err = NewWatcher(guard.RootAbs, controlDirs...)
-	if err != nil {
-		_ = root.Close()
-		return nil, err
-	}
-	if s.git != nil {
-		if err := s.watcher.AddGitWatch(s.git.gitDir, s.git.commonDir); err != nil {
-			warnGitWatch(err)
+	s.lastActivity.Store(time.Now().UnixNano())
+	if !cfg.LazyWatch {
+		if _, err := s.ensureWatcher(); err != nil {
+			_ = root.Close()
+			return nil, err
 		}
 	}
 	s.routes.HandleFunc("GET /api/config", s.config)
@@ -103,9 +111,70 @@ func NewServer(cfg Config) (*Server, error) {
 	return s, nil
 }
 
+func (s *Server) ensureWatcher() (*Watcher, error) {
+	s.watcherMu.Lock()
+	defer s.watcherMu.Unlock()
+	if s.closed {
+		return nil, fs.ErrClosed
+	}
+	if s.watcher != nil {
+		return s.watcher, nil
+	}
+	var controlDirs []string
+	if s.git != nil {
+		controlDirs = []string{s.git.gitDir, s.git.commonDir}
+	}
+	w, err := NewWatcher(s.guard.RootAbs, controlDirs...)
+	if err != nil {
+		return nil, err
+	}
+	if s.git != nil {
+		if err := w.AddGitWatch(s.git.gitDir, s.git.commonDir); err != nil {
+			warnGitWatch(err)
+		}
+	}
+	s.watcher = w
+	return w, nil
+}
+
+// SuspendWatcher stops the filesystem watcher when no SSE clients are connected.
+func (s *Server) SuspendWatcher() bool {
+	s.watcherMu.Lock()
+	if s.activeSSE.Load() > 0 || s.watcher == nil {
+		s.watcherMu.Unlock()
+		return false
+	}
+	w := s.watcher
+	s.watcher = nil
+	s.watcherMu.Unlock()
+	_ = w.Close()
+	return true
+}
+
+// Stats returns active SSE subscriber count, watcher state, and last request time.
+func (s *Server) Stats() (activeSSE int64, watching bool, lastActivity time.Time) {
+	s.watcherMu.Lock()
+	watching = s.watcher != nil
+	s.watcherMu.Unlock()
+	return s.activeSSE.Load(), watching, time.Unix(0, s.lastActivity.Load())
+}
+
+// HasGit reports whether the workspace is backed by a Git repository.
+func (s *Server) HasGit() bool {
+	return s.git != nil
+}
+
 // CloseEvents disconnects active SSE clients so HTTP shutdown can finish.
 func (s *Server) CloseEvents() error {
-	return s.watcher.Close()
+	s.watcherMu.Lock()
+	s.closed = true
+	w := s.watcher
+	s.watcher = nil
+	s.watcherMu.Unlock()
+	if w == nil {
+		return nil
+	}
+	return w.Close()
 }
 
 func (s *Server) Close() error {
@@ -113,6 +182,7 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.lastActivity.Store(time.Now().UnixNano())
 	gitRequest := strings.HasPrefix(r.URL.Path, "/api/git/")
 	if gitRequest {
 		w.Header().Set("Cache-Control", "no-store")
@@ -141,6 +211,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) static(w http.ResponseWriter, r *http.Request) {
+	ServeStatic(w, r, s.cfg.WebFS, s.web)
+}
+
+// ServeStatic serves embedded static assets with SPA index.html fallback.
+func ServeStatic(w http.ResponseWriter, r *http.Request, webFS fs.FS, fileServer http.Handler) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -148,13 +223,13 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.TrimPrefix(r.URL.Path, "/")
 	if fs.ValidPath(name) {
-		info, err := fs.Stat(s.cfg.WebFS, name)
+		info, err := fs.Stat(webFS, name)
 		if err == nil && !info.IsDir() {
-			s.web.ServeHTTP(w, r)
+			fileServer.ServeHTTP(w, r)
 			return
 		}
 	}
-	index, err := fs.ReadFile(s.cfg.WebFS, "index.html")
+	index, err := fs.ReadFile(webFS, "index.html")
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -163,9 +238,19 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(index)
 }
 
+// IsLoopbackRequest reports whether the request originated from a loopback address.
+func IsLoopbackRequest(r *http.Request) bool {
+	return isLoopbackRequest(r)
+}
+
 func isLoopbackRequest(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	return err == nil && net.ParseIP(host).IsLoopback()
+}
+
+// RequireLoopbackSameOrigin enforces loopback origin and same-origin headers for mutations.
+func RequireLoopbackSameOrigin(w http.ResponseWriter, r *http.Request) bool {
+	return requireLoopbackSameOrigin(w, r)
 }
 
 func requireLoopbackSameOrigin(w http.ResponseWriter, r *http.Request) bool {
@@ -194,10 +279,13 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 		IsLocalhost        bool   `json:"isLocalhost"`
 		Version            string `json:"version"`
 		Git                bool   `json:"git,omitempty"`
+		Daemon             bool   `json:"daemon,omitempty"`
+		WorkspaceID        string `json:"workspaceId,omitempty"`
 	}{
 		RootName: s.cfg.RootName, Mode: s.cfg.Mode, InitialPath: s.cfg.InitialPath,
 		ShowHidden: s.cfg.ShowHidden, ShowHiddenExplicit: s.cfg.ShowHiddenExplicit,
 		IsLocalhost: local, Version: s.cfg.Version, Git: s.git != nil,
+		Daemon: s.cfg.Daemon, WorkspaceID: s.cfg.WorkspaceID,
 	}
 	if local {
 		data.RootPath = s.cfg.RootAbs
@@ -251,7 +339,17 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "streaming unavailable")
 		return
 	}
-	ch, cancel := s.watcher.Subscribe()
+	s.activeSSE.Add(1)
+	defer func() {
+		s.activeSSE.Add(-1)
+		s.lastActivity.Store(time.Now().UnixNano())
+	}()
+	watcher, err := s.ensureWatcher()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "watcher unavailable")
+		return
+	}
+	ch, cancel := watcher.Subscribe()
 	defer cancel()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -324,10 +422,33 @@ func (s *Server) action(run func(string) error) http.HandlerFunc {
 	}
 }
 
+// WriteJSON writes a JSON response with status code.
+func WriteJSON(w http.ResponseWriter, status int, value any) {
+	writeJSON(w, status, value)
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+// WriteError writes a JSON error payload.
+func WriteError(w http.ResponseWriter, status int, message string) {
+	writeError(w, status, message)
+}
+
+// ListenWithFallback binds the requested port or falls back to nearby/ephemeral ports when !explicit.
+func ListenWithFallback(host string, port int, explicit bool) (net.Listener, error) {
+	if explicit {
+		return net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	for candidate := port; candidate <= port+20 && candidate <= 65535; candidate++ {
+		if l, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(candidate))); err == nil {
+			return l, nil
+		}
+	}
+	return net.Listen("tcp", net.JoinHostPort(host, "0"))
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {

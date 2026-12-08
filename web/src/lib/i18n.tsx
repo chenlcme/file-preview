@@ -3,6 +3,22 @@ import { useSettings } from "./settings";
 import type { LanguageMode, Locale } from "../types/api";
 
 const en = {
+  "workspaces.title": "Workspaces",
+  "workspaces.filter": "Filter workspaces",
+  "workspaces.refresh": "Refresh",
+  "workspaces.loading": "Loading workspaces…",
+  "workspaces.missing": "Missing directory",
+  "workspaces.live": "Live",
+  "workspaces.active": "Active",
+  "workspaces.idle": "Idle",
+  "workspaces.remove": "Remove {name}",
+  "workspaces.removeError": "Could not remove workspace.",
+  "workspaces.empty": "No workspaces registered.",
+  "workspaces.noMatches": "No workspaces match your search.",
+  "workspaces.cliHint": "Open a project from your terminal with",
+  "workspaces.switch": "Switch workspace",
+  "workspaces.all": "All workspaces",
+  "workspaces.back": "Back to Workspaces",
   "app.title": "fp — File Preview",
   "app.loadingPreview": "Loading preview…",
   "app.loadingWorkspace": "Loading workspace…",
@@ -354,6 +370,22 @@ const en = {
 export type MessageKey = keyof typeof en;
 
 const zhCN: Record<MessageKey, string> = {
+  "workspaces.title": "工作区",
+  "workspaces.filter": "筛选工作区",
+  "workspaces.refresh": "刷新",
+  "workspaces.loading": "正在加载工作区…",
+  "workspaces.missing": "目录不存在",
+  "workspaces.live": "实时监听",
+  "workspaces.active": "活跃",
+  "workspaces.idle": "空闲",
+  "workspaces.remove": "移除 {name}",
+  "workspaces.removeError": "无法移除工作区。",
+  "workspaces.empty": "尚未注册工作区。",
+  "workspaces.noMatches": "没有匹配的工作区。",
+  "workspaces.cliHint": "在终端中运行以下命令打开项目",
+  "workspaces.switch": "切换工作区",
+  "workspaces.all": "所有工作区",
+  "workspaces.back": "返回工作区列表",
   "app.title": "fp — 文件预览",
   "app.loadingPreview": "正在加载预览…",
   "app.loadingWorkspace": "正在加载工作区…",
@@ -718,7 +750,6 @@ export function useI18n() {
 
   useLayoutEffect(() => {
     document.documentElement.lang = locale;
-    document.title = catalogs[locale]["app.title"];
   }, [locale]);
 
   const t = useCallback(

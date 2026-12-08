@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
-import type { Plugin } from "vite";
+import type { Plugin, ProxyOptions } from "vite";
 
 function pdfSupportFiles(): Plugin {
   const require = createRequire(import.meta.url);
@@ -32,6 +32,24 @@ function pdfSupportFiles(): Plugin {
   };
 }
 
+const backendTarget = process.env.FP_DEV_BACKEND ?? "http://127.0.0.1:8765";
+const backendProxy: ProxyOptions = {
+  target: backendTarget,
+  changeOrigin: true,
+  configure(proxy) {
+    proxy.on("proxyReq", (outgoing, incoming) => {
+      const { origin, host } = incoming.headers;
+      const url = incoming.url ?? "";
+      const isAction = incoming.method === "POST" && /^(?:\/w\/[a-zA-Z0-9_-]+)?\/api\/action\//.test(url);
+      const isRemoval = incoming.method === "DELETE" && url.startsWith("/api/workspaces/");
+      // Preserve the backend's same-origin check when the dev proxy changes Host.
+      if ((isAction || isRemoval) && host && (origin === `http://${host}` || origin === `https://${host}`)) {
+        outgoing.setHeader("Origin", new URL(backendTarget).origin);
+      }
+    });
+  },
+};
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), pdfSupportFiles()],
   build: {
@@ -53,25 +71,8 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      "/api": {
-        target: "http://127.0.0.1:8080",
-        changeOrigin: true,
-        configure(proxy) {
-          proxy.on("proxyReq", (outgoing, incoming) => {
-            const origin = incoming.headers.origin;
-            const host = incoming.headers.host;
-            // Preserve the backend's same-origin check when the dev proxy changes Host.
-            if (
-              incoming.method === "POST" &&
-              incoming.url?.startsWith("/api/action/") &&
-              host &&
-              (origin === `http://${host}` || origin === `https://${host}`)
-            ) {
-              outgoing.setHeader("Origin", "http://127.0.0.1:8080");
-            }
-          });
-        },
-      },
+      "/api": backendProxy,
+      "/w": backendProxy,
     },
   },
 });

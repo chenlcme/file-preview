@@ -81,6 +81,9 @@ func (s UserSettings) Normalize() UserSettings {
 }
 
 func DefaultSettingsPath() string {
+	if fpHome := os.Getenv("FP_HOME"); fpHome != "" {
+		return filepath.Join(fpHome, "settings.json")
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		return filepath.Join(home, ".config", "fp", "settings.json")
 	}

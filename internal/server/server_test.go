@@ -474,3 +474,100 @@ func TestSettingsAndIgnoreNoise(t *testing.T) {
 		}
 	}
 }
+
+func TestLazyWatcherLifecycle(t *testing.T) {
+	s := newTestServer(t, Config{LazyWatch: true}, map[string]string{"sample.txt": "original"})
+	api := httptest.NewServer(s)
+	defer api.Close()
+
+	assertStats := func(wantSSE int64, wantWatching bool) {
+		t.Helper()
+		if sse, watching, _ := s.Stats(); sse != wantSSE || watching != wantWatching {
+			t.Fatalf("stats = (%d, %t), want (%d, %t)", sse, watching, wantSSE, wantWatching)
+		}
+	}
+	connectAndWrite := func(content string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, api.URL+"/api/events", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := api.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "text/event-stream" {
+			t.Fatalf("unexpected SSE response %s %v", res.Status, res.Header)
+		}
+		assertStats(1, true)
+		writeFixture(t, s.cfg.RootAbs, "sample.txt", content)
+		scanner := bufio.NewScanner(res.Body)
+		for scanner.Scan() {
+			data, ok := strings.CutPrefix(scanner.Text(), "data: ")
+			if !ok {
+				continue
+			}
+			var event Event
+			if err := json.Unmarshal([]byte(data), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Type == "write" && event.Path == "sample.txt" && !event.IsDir {
+				return
+			}
+		}
+		t.Fatalf("stream ended before the write event: %v", scanner.Err())
+	}
+
+	assertStats(0, false)
+	connectAndWrite("first change")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sse, _, _ := s.Stats()
+		if sse == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("SSE client did not disconnect")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	assertStats(0, true)
+	if !s.SuspendWatcher() {
+		t.Fatal("watcher did not suspend")
+	}
+	assertStats(0, false)
+	connectAndWrite("second change after reconnect")
+}
+
+func TestSharedSettingsStore(t *testing.T) {
+	store := NewSettingsStore(filepath.Join(t.TempDir(), "settings.json"))
+	first := newTestServer(t, Config{Settings: store}, nil)
+	second := newTestServer(t, Config{Settings: store}, nil)
+
+	read := func(s *Server) UserSettings {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+		req.RemoteAddr = "127.0.0.1:12345"
+		res := serveRequest(t, s, req, http.StatusOK)
+		var payload struct {
+			Settings UserSettings `json:"settings"`
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload.Settings
+	}
+
+	if initial := read(second); initial.Theme != "system" {
+		t.Fatalf("initial theme = %q", initial.Theme)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"theme":"dark","showHidden":false}`))
+	req.RemoteAddr = "127.0.0.1:12345"
+	serveRequest(t, first, req, http.StatusOK)
+	if settings := read(second); settings.Theme != "dark" || settings.ShowHidden {
+		t.Fatalf("second server did not see saved settings: %+v", settings)
+	}
+}
