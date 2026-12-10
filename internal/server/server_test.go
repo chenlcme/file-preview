@@ -294,6 +294,9 @@ func TestRaw(t *testing.T) {
 		if got := w.Header().Get("Content-Type"); got != want {
 			t.Errorf("%s: Content-Type = %q, want %q", filename, got, want)
 		}
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s: Cache-Control = %q, want %q", filename, got, "no-store")
+		}
 	}
 	for _, preview := range []struct {
 		filename    string

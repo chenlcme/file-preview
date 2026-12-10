@@ -594,6 +594,7 @@ func serveRaw(w http.ResponseWriter, r *http.Request, rel string, sample []byte,
 	kind := classify(strings.ToLower(path.Ext(rel)), sample)
 	w.Header().Set("Content-Type", kind.mimeType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
 	switch kind.kind {
 	case "html":
 		// An iframe's sandbox and the response CSP both apply to the preview.

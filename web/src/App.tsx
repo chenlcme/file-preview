@@ -83,7 +83,7 @@ function Workspace({ config, onSwitchWorkspace }: {
     config.showHiddenExplicit ? config.showHidden : undefined,
   );
   const [treeRevision, setTreeRevision] = useState(0);
-  const [fileRevision, setFileRevision] = useState(0);
+  const [fileRevision, setFileRevision] = useState(() => Date.now());
   const [gitRevision, setGitRevision] = useState(0);
   const [modeChoice, setModeChoice] = useState<{ path: string; mode: ViewerMode }>();
   const [copyText, setCopyText] = useState<{ key: string; text?: string }>();

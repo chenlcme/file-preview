@@ -1,4 +1,4 @@
-VERSION ?= 0.3.0
+VERSION ?= 0.3.1
 HOME_DIR := $(if $(HOME),$(HOME),$(USERPROFILE))
 INSTALL_DIR ?= $(HOME_DIR)/.local/bin
 
