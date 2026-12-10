@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { getWorkspaceId, rawFileUrl, workspaceApiPrefix } from "../src/lib/api";
+import { getWorkspaceId, isWatchEvent, rawFileUrl, workspaceApiPrefix } from "../src/lib/api";
 
 describe("workspace URL routing", () => {
   const workspace = "/w/abc123def456/";
@@ -25,5 +25,13 @@ describe("workspace URL routing", () => {
       expect(rawFileUrl("docs/a b#c.md", { pathname, gitRef: "refs/heads/main" }))
         .toBe(`${prefix}/git/raw/refs%2Fheads%2Fmain/docs/a%20b%23c.md`);
     }
+  });
+
+  test("validates SSE watch events including config updates", () => {
+    expect(isWatchEvent({ type: "config", path: "", isDir: false, ts: 123 })).toBe(true);
+    expect(isWatchEvent({ type: "git", path: "", isDir: false, ts: 123 })).toBe(true);
+    expect(isWatchEvent({ type: "create", path: ".git", isDir: true, ts: 123 })).toBe(true);
+    expect(isWatchEvent({ type: "unknown", path: "", isDir: false, ts: 123 })).toBe(false);
+    expect(isWatchEvent(null)).toBe(false);
   });
 });

@@ -35,18 +35,38 @@ func writeGitJSON(w http.ResponseWriter, value any, err error) {
 	writeJSON(w, http.StatusOK, value)
 }
 
+func (s *Server) requireGit(w http.ResponseWriter) *gitRepo {
+	g := s.gitRepo()
+	if g == nil {
+		writeError(w, http.StatusNotFound, "not a git repository")
+	}
+	return g
+}
+
 func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {
-	result, err := s.git.Status(r.Context())
+	g := s.requireGit(w)
+	if g == nil {
+		return
+	}
+	result, err := g.Status(r.Context())
 	writeGitJSON(w, result, err)
 }
 
 func (s *Server) gitDiff(w http.ResponseWriter, r *http.Request) {
+	g := s.requireGit(w)
+	if g == nil {
+		return
+	}
 	q := r.URL.Query()
-	result, err := s.git.Diff(r.Context(), s, q.Get("path"), q.Get("scope"), q.Get("ref"), q.Get("oldPath"))
+	result, err := g.Diff(r.Context(), s, q.Get("path"), q.Get("scope"), q.Get("ref"), q.Get("oldPath"))
 	writeGitJSON(w, result, err)
 }
 
 func (s *Server) gitLog(w http.ResponseWriter, r *http.Request) {
+	g := s.requireGit(w)
+	if g == nil {
+		return
+	}
 	q := r.URL.Query()
 	var limit, skip int
 	var err error
@@ -64,35 +84,51 @@ func (s *Server) gitLog(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := s.git.Log(r.Context(), q.Get("path"), limit, skip)
+	result, err := g.Log(r.Context(), q.Get("path"), limit, skip)
 	writeGitJSON(w, result, err)
 }
 
 func (s *Server) gitCommit(w http.ResponseWriter, r *http.Request) {
-	result, err := s.git.Commit(r.Context(), r.URL.Query().Get("ref"))
+	g := s.requireGit(w)
+	if g == nil {
+		return
+	}
+	result, err := g.Commit(r.Context(), r.URL.Query().Get("ref"))
 	writeGitJSON(w, result, err)
 }
 
 func (s *Server) gitFileSummary(w http.ResponseWriter, r *http.Request) {
-	result, err := s.git.FileSummary(r.Context(), r.URL.Query().Get("path"))
+	g := s.requireGit(w)
+	if g == nil {
+		return
+	}
+	result, err := g.FileSummary(r.Context(), r.URL.Query().Get("path"))
 	writeGitJSON(w, result, err)
 }
 
 func (s *Server) gitBlame(w http.ResponseWriter, r *http.Request) {
+	g := s.requireGit(w)
+	if g == nil {
+		return
+	}
 	q := r.URL.Query()
-	result, err := s.git.Blame(r.Context(), s, q.Get("path"), q.Get("ref"))
+	result, err := g.Blame(r.Context(), s, q.Get("path"), q.Get("ref"))
 	writeGitJSON(w, result, err)
 }
 
 func (s *Server) gitMeta(w http.ResponseWriter, r *http.Request) {
+	g := s.requireGit(w)
+	if g == nil {
+		return
+	}
 	q := r.URL.Query()
-	b, err := s.git.snapshot(r.Context(), q.Get("ref"), q.Get("path"))
+	b, err := g.snapshot(r.Context(), q.Get("ref"), q.Get("path"))
 	if err != nil {
 		writeGitError(w, err)
 		return
 	}
 	ext := strings.ToLower(path.Ext(b.path))
-	data, err := s.git.blobPrefix(r.Context(), b.gitBlob, metaReadLimit(b.size, fileTypes[ext].kind))
+	data, err := g.blobPrefix(r.Context(), b.gitBlob, metaReadLimit(b.size, fileTypes[ext].kind))
 	if err != nil {
 		writeGitError(w, err)
 		return
@@ -107,12 +143,16 @@ func (s *Server) gitMeta(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) gitContent(w http.ResponseWriter, r *http.Request) {
+	g := s.requireGit(w)
+	if g == nil {
+		return
+	}
 	maxBytes, ok := contentLimit(w, r)
 	if !ok {
 		return
 	}
 	q := r.URL.Query()
-	b, err := s.git.ReadBlob(r.Context(), q.Get("ref"), q.Get("path"), int64(max(maxBytes, sniffBytes)))
+	b, err := g.ReadBlob(r.Context(), q.Get("ref"), q.Get("path"), int64(max(maxBytes, sniffBytes)))
 	if err != nil {
 		writeGitError(w, err)
 		return
@@ -123,6 +163,10 @@ func (s *Server) gitContent(w http.ResponseWriter, r *http.Request) {
 const rawBlobLimit = 64 << 20
 
 func (s *Server) gitRaw(w http.ResponseWriter, r *http.Request) {
+	g := s.requireGit(w)
+	if g == nil {
+		return
+	}
 	// Split before unescaping: a branch such as feature/topic occupies one
 	// escaped URL segment. Validate the decoded file path just like a query.
 	rawRef, rawPath, ok := strings.Cut(strings.TrimPrefix(r.URL.EscapedPath(), "/api/git/raw/"), "/")
@@ -140,7 +184,7 @@ func (s *Server) gitRaw(w http.ResponseWriter, r *http.Request) {
 		writeGitError(w, errInvalidPath)
 		return
 	}
-	b, err := s.git.snapshot(r.Context(), ref, rel)
+	b, err := g.snapshot(r.Context(), ref, rel)
 	if err != nil {
 		writeGitError(w, err)
 		return
@@ -149,7 +193,7 @@ func (s *Server) gitRaw(w http.ResponseWriter, r *http.Request) {
 		writeGitError(w, errGitLimit)
 		return
 	}
-	data, err := s.git.blobPrefix(r.Context(), b.gitBlob, b.size)
+	data, err := g.blobPrefix(r.Context(), b.gitBlob, b.size)
 	if err != nil {
 		writeGitError(w, err)
 		return

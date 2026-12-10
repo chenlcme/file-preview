@@ -2,6 +2,14 @@
 
 All notable changes to `fp` (`file-preview`) are documented in this file.
 
+## [0.3.2] - 2026-12-10
+
+### Fixed
+
+- Dynamically detect `git init` and `.git` removal on already-open workspaces (including parent-directory initialization, live watcher attachment/detachment, SSE `config` notifications, and daemon workspace metadata sync) without requiring close and reopen.
+- Fix Git commit history getting stuck refreshing in active workspaces by decoupling history refreshes from working-tree file edits, refreshing `GitHistoryPane` in place with single-flight coalescing instead of unmounting on every event, and preserving paginated history when `HEAD` has not moved.
+- Avoid redundant `-- .` pathspec filtering in root `git log` (so empty commits appear and commit walks stay fast), watch `.git/reftable` when present, and refresh Info drawer and Blame panels in place without flashing loading states.
+
 ## [0.3.1] - 2026-12-10
 
 ### Fixed
@@ -43,6 +51,7 @@ All notable changes to `fp` (`file-preview`) are documented in this file.
 - File tree sidebar, breadcrumb navigation, `⌘K` / `Ctrl+K` fuzzy file search, Info drawer, Light/Dark/System themes, accent colors, and English / 简体中文 UI with persisted local settings.
 - Strict read-only `PathGuard` + `os.Root` containment and sandboxed HTML/SVG CSP headers.
 
+[0.3.2]: https://github.com/chenlcme/file-preview/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/chenlcme/file-preview/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/chenlcme/file-preview/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/chenlcme/file-preview/compare/v0.1.0...v0.2.0

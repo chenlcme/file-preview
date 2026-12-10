@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -46,6 +47,8 @@ type Server struct {
 	closed       bool
 	activeSSE    atomic.Int64
 	lastActivity atomic.Int64
+	gitRefreshMu sync.Mutex
+	gitMu        sync.RWMutex
 	git          *gitRepo
 	settings     *SettingsStore
 	web          http.Handler
@@ -82,7 +85,7 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	s.lastActivity.Store(time.Now().UnixNano())
 	if !cfg.LazyWatch {
-		if _, err := s.ensureWatcher(); err != nil {
+		if _, err := s.ensureWatcher(false); err != nil {
 			_ = root.Close()
 			return nil, err
 		}
@@ -111,7 +114,23 @@ func NewServer(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-func (s *Server) ensureWatcher() (*Watcher, error) {
+func (s *Server) ensureWatcher(refreshGit bool) (*Watcher, error) {
+	s.watcherMu.Lock()
+	if s.closed {
+		s.watcherMu.Unlock()
+		return nil, fs.ErrClosed
+	}
+	if s.watcher != nil {
+		w := s.watcher
+		s.watcherMu.Unlock()
+		return w, nil
+	}
+	s.watcherMu.Unlock()
+
+	if refreshGit {
+		s.refreshGit(context.Background(), false)
+	}
+
 	s.watcherMu.Lock()
 	defer s.watcherMu.Unlock()
 	if s.closed {
@@ -120,16 +139,17 @@ func (s *Server) ensureWatcher() (*Watcher, error) {
 	if s.watcher != nil {
 		return s.watcher, nil
 	}
+	repo := s.gitRepo()
 	var controlDirs []string
-	if s.git != nil {
-		controlDirs = []string{s.git.gitDir, s.git.commonDir}
+	if repo != nil {
+		controlDirs = []string{repo.gitDir, repo.commonDir}
 	}
-	w, err := NewWatcher(s.guard.RootAbs, controlDirs...)
+	w, err := newWatcher(s.guard.RootAbs, s.handleRepoChange, controlDirs...)
 	if err != nil {
 		return nil, err
 	}
-	if s.git != nil {
-		if err := w.AddGitWatch(s.git.gitDir, s.git.commonDir); err != nil {
+	if repo != nil {
+		if err := w.AddGitWatch(repo.gitDir, repo.commonDir); err != nil {
 			warnGitWatch(err)
 		}
 	}
@@ -159,9 +179,98 @@ func (s *Server) Stats() (activeSSE int64, watching bool, lastActivity time.Time
 	return s.activeSSE.Load(), watching, time.Unix(0, s.lastActivity.Load())
 }
 
+func (s *Server) gitRepo() *gitRepo {
+	s.gitMu.RLock()
+	defer s.gitMu.RUnlock()
+	return s.git
+}
+
 // HasGit reports whether the workspace is backed by a Git repository.
 func (s *Server) HasGit() bool {
-	return s.git != nil
+	return s.gitRepo() != nil
+}
+
+// RefreshGit re-detects Git repository state, updates watcher watches, and notifies SSE clients if changed.
+func (s *Server) RefreshGit() bool {
+	return s.refreshGit(context.Background(), true) != nil
+}
+
+func (s *Server) ensureGit(ctx context.Context) *gitRepo {
+	if g := s.gitRepo(); g != nil && g.stillValid() {
+		return g
+	}
+	return s.refreshGit(ctx, true)
+}
+
+func (s *Server) refreshGit(ctx context.Context, broadcast bool) *gitRepo {
+	return s.syncGitRepo(ctx, false, broadcast)
+}
+
+func (s *Server) handleRepoChange(ctx context.Context) {
+	s.syncGitRepo(ctx, true, true)
+}
+
+func hasDotGit(rootAbs string) bool {
+	_, err := os.Lstat(filepath.Join(rootAbs, ".git"))
+	return err == nil
+}
+
+func (s *Server) syncGitRepo(ctx context.Context, retryInit, broadcast bool) *gitRepo {
+	s.gitRefreshMu.Lock()
+	defer s.gitRefreshMu.Unlock()
+
+	prev := s.gitRepo()
+	next := detectGitRepoContext(ctx, s.guard.RootAbs)
+	if retryInit && next == nil && prev == nil && hasDotGit(s.guard.RootAbs) {
+		for _, delay := range []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond} {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return prev
+			case <-timer.C:
+			}
+			if next = detectGitRepoContext(ctx, s.guard.RootAbs); next != nil {
+				break
+			}
+			if !hasDotGit(s.guard.RootAbs) {
+				break
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return prev
+	}
+	if sameGitRepo(prev, next) {
+		return prev
+	}
+
+	s.gitMu.Lock()
+	s.git = next
+	s.gitMu.Unlock()
+
+	s.watcherMu.Lock()
+	w := s.watcher
+	s.watcherMu.Unlock()
+	if w != nil {
+		var err error
+		if next != nil {
+			err = w.SetGitWatch(next.gitDir, next.commonDir)
+		} else {
+			err = w.SetGitWatch("", "")
+		}
+		if err != nil && !errors.Is(err, fs.ErrClosed) {
+			warnGitWatch(err)
+		}
+		if broadcast {
+			if (prev != nil) != (next != nil) {
+				w.Notify("config")
+			} else {
+				w.Notify("git")
+			}
+		}
+	}
+	return next
 }
 
 // CloseEvents disconnects active SSE clients so HTTP shutdown can finish.
@@ -186,7 +295,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	gitRequest := strings.HasPrefix(r.URL.Path, "/api/git/")
 	if gitRequest {
 		w.Header().Set("Cache-Control", "no-store")
-		if s.git == nil {
+		if s.ensureGit(r.Context()) == nil {
 			writeError(w, http.StatusNotFound, "not a git repository")
 			return
 		}
@@ -268,6 +377,7 @@ func requireLoopbackSameOrigin(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (s *Server) config(w http.ResponseWriter, r *http.Request) {
+	repo := s.refreshGit(r.Context(), true)
 	local := isLoopbackRequest(r)
 	data := struct {
 		RootName           string `json:"rootName"`
@@ -284,7 +394,7 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 	}{
 		RootName: s.cfg.RootName, Mode: s.cfg.Mode, InitialPath: s.cfg.InitialPath,
 		ShowHidden: s.cfg.ShowHidden, ShowHiddenExplicit: s.cfg.ShowHiddenExplicit,
-		IsLocalhost: local, Version: s.cfg.Version, Git: s.git != nil,
+		IsLocalhost: local, Version: s.cfg.Version, Git: repo != nil,
 		Daemon: s.cfg.Daemon, WorkspaceID: s.cfg.WorkspaceID,
 	}
 	if local {
@@ -303,7 +413,8 @@ func (s *Server) settingsResponse(local bool, settings UserSettings) any {
 		Settings: settings,
 		Writable: local,
 	}
-	if path := s.settings.Path(); local && (s.git == nil || !withinDir(s.git.repoRoot, path)) {
+	repo := s.gitRepo()
+	if path := s.settings.Path(); local && (repo == nil || !withinDir(repo.repoRoot, path)) {
 		resp.Path = path
 	}
 	return resp
@@ -344,7 +455,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		s.activeSSE.Add(-1)
 		s.lastActivity.Store(time.Now().UnixNano())
 	}()
-	watcher, err := s.ensureWatcher()
+	watcher, err := s.ensureWatcher(true)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "watcher unavailable")
 		return

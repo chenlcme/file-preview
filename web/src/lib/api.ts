@@ -138,11 +138,29 @@ export function fetchGitBlame(path: string, opts: { ref?: string; signal?: Abort
   return request<GitBlame>(`${workspaceApiPrefix()}/git/blame?${query}`, { signal: opts.signal });
 }
 
-export function useLiveReload(onEvent: (event: WatchEvent) => void, enabled = true): LiveStatus {
+const watchEventTypes = new Set<WatchEvent["type"]>(["write", "create", "remove", "rename", "git", "config"]);
+
+export function isWatchEvent(value: unknown): value is WatchEvent {
+  if (!value || typeof value !== "object") return false;
+  const event = value as Record<string, unknown>;
+  return typeof event.path === "string" && typeof event.isDir === "boolean" &&
+    typeof event.ts === "number" && typeof event.type === "string" &&
+    watchEventTypes.has(event.type as WatchEvent["type"]);
+}
+
+export function useLiveReload(
+  onEvent: (event: WatchEvent) => void,
+  enabled = true,
+  onReconnect?: () => void,
+): LiveStatus {
   const [status, setStatus] = useState<LiveStatus>(enabled ? "connecting" : "paused");
   const prefix = workspaceApiPrefix();
   const callback = useRef(onEvent);
-  useLayoutEffect(() => { callback.current = onEvent; }, [onEvent]);
+  const reconnectCallback = useRef(onReconnect);
+  useLayoutEffect(() => {
+    callback.current = onEvent;
+    reconnectCallback.current = onReconnect;
+  }, [onEvent, onReconnect]);
 
   useEffect(() => {
     if (!enabled) {
@@ -153,6 +171,8 @@ export function useLiveReload(onEvent: (event: WatchEvent) => void, enabled = tr
     let source: EventSource | undefined;
     let retry: number | undefined;
     let delay = 500;
+    let hasConnected = false;
+    let needsSync = false;
 
     function connect() {
       const connection = new EventSource(`${prefix}/events`);
@@ -160,16 +180,20 @@ export function useLiveReload(onEvent: (event: WatchEvent) => void, enabled = tr
       connection.onopen = () => {
         delay = 500;
         setStatus("live");
+        if (needsSync) {
+          needsSync = false;
+          reconnectCallback.current?.();
+        }
+        hasConnected = true;
       };
       connection.onmessage = (message) => {
-        let event: WatchEvent | null;
+        let event: unknown;
         try {
-          event = JSON.parse(message.data) as WatchEvent | null;
+          event = JSON.parse(message.data);
         } catch {
           return;
         }
-        if (event && typeof event.path === "string" && typeof event.isDir === "boolean" &&
-          typeof event.ts === "number" && ["write", "create", "remove", "rename", "git"].includes(event.type)) {
+        if (isWatchEvent(event)) {
           callback.current(event);
         }
       };
@@ -177,6 +201,7 @@ export function useLiveReload(onEvent: (event: WatchEvent) => void, enabled = tr
         if (source !== connection) return;
         connection.close();
         source = undefined;
+        if (hasConnected) needsSync = true;
         setStatus("reconnecting");
         retry = window.setTimeout(connect, delay);
         delay = Math.min(delay * 2, 15_000);

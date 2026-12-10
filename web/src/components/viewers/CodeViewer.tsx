@@ -37,9 +37,12 @@ export function CodeViewer({ content, meta, language, headings, ...controls }: T
   const { gitEnabled, gitRef, onOpenCommit } = controls;
   const canBlame = gitEnabled && gitRef !== "INDEX";
   const blameRevision = controls.gitRevision ?? controls.revision;
-  const loadBlame = useCallback((signal: AbortSignal) => fetchGitBlame(meta.path, { ref: gitRef, signal }), [meta.path, gitRef]);
+  const loadBlame = useCallback((signal: AbortSignal) => {
+    void blameRevision;
+    return fetchGitBlame(meta.path, { ref: gitRef, signal });
+  }, [meta.path, gitRef, blameRevision]);
   const { data: blame, error: blameError, pending: blamePending } = useResource(
-    blameOpen && canBlame ? JSON.stringify(["blame", meta.path, gitRef ?? "", blameRevision]) : null, loadBlame,
+    blameOpen && canBlame ? JSON.stringify(["blame", meta.path, gitRef ?? ""]) : null, loadBlame,
   );
   const blameCells = useMemo(() => {
     if (!blame?.supported) return;
@@ -171,7 +174,7 @@ export function CodeViewer({ content, meta, language, headings, ...controls }: T
       </button>
     </div>
     {content.truncated && <TruncationNotice meta={meta} {...controls} />}
-    {blamePending && <p className="fp-notice" role="status">{t("git.blame.loading")}</p>}
+    {blamePending && !blame && <p className="fp-notice" role="status">{t("git.blame.loading")}</p>}
     {blameError && <p className="fp-notice fp-error" role="alert">{blameError}</p>}
     {blame?.supported === false && <p className="fp-notice" role="status">
       {t(reason === "binary" || reason === "too_large" || reason === "untracked" ? `git.blame.${reason}` : "git.blame.unsupported")}

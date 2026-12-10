@@ -66,7 +66,7 @@ export interface FileContent {
 }
 
 export interface WatchEvent {
-  type: "write" | "create" | "remove" | "rename" | "git";
+  type: "write" | "create" | "remove" | "rename" | "git" | "config";
   path: string;
   isDir: boolean;
   ts: number;

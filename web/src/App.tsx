@@ -65,9 +65,10 @@ function isTyping(target: EventTarget | null) {
   );
 }
 
-function Workspace({ config, onSwitchWorkspace }: {
+function Workspace({ config, onSwitchWorkspace, onRefreshConfig }: {
   config: AppConfig;
   onSwitchWorkspace: (id: string | null) => void;
+  onRefreshConfig: () => void;
 }) {
   const { settings, updateSettings, loaded: settingsLoaded } = useSettings();
   const { t } = useI18n();
@@ -85,6 +86,7 @@ function Workspace({ config, onSwitchWorkspace }: {
   const [treeRevision, setTreeRevision] = useState(0);
   const [fileRevision, setFileRevision] = useState(() => Date.now());
   const [gitRevision, setGitRevision] = useState(0);
+  const [gitHistoryRevision, setGitHistoryRevision] = useState(0);
   const [modeChoice, setModeChoice] = useState<{ path: string; mode: ViewerMode }>();
   const [copyText, setCopyText] = useState<{ key: string; text?: string }>();
   const [outline, setOutline] = useState<{ key: string; headings: readonly TocHeading[] }>();
@@ -122,8 +124,8 @@ function Workspace({ config, onSwitchWorkspace }: {
   const loadGitStatus = useCallback((signal: AbortSignal) => fetchGitStatus(signal), [gitRevision]);
   const git = useResource(config.git ? "git-status" : null, loadGitStatus);
   const diffSelection = config.git && selection.view === "diff" ? selection : undefined;
-  const commitSelection = selection.view === "commit" ? selection : undefined;
-  const gitRef = selection.view === "snapshot" ? selection.gitRef : undefined;
+  const commitSelection = config.git && selection.view === "commit" ? selection : undefined;
+  const gitRef = config.git && selection.view === "snapshot" ? selection.gitRef : undefined;
   const previewRevision = gitRef ? (fullGitHash.test(gitRef) ? 0 : gitRevision) : fileRevision;
   const selectedChanges = useMemo(() => changesForPath(git.data, selection.path), [git.data, selection.path]);
   const deleted = (selectedChanges.unstaged ?? selectedChanges.staged)?.status === "D";
@@ -232,9 +234,27 @@ function Workspace({ config, onSwitchWorkspace }: {
     mainScrollRef.current?.scrollTo({ top: 0, left: 0 });
   }, [scrollTarget]);
 
+  useEffect(() => {
+    if (config.git) return;
+    setSidebarTab("files");
+    if (selection.view === "diff" || selection.view === "commit" || selection.view === "snapshot") {
+      navigate({ path: selection.path, view: "auto" }, "", true);
+    }
+  }, [config.git, navigate, selection.path, selection.view]);
+
   const onWatch = useCallback((event: WatchEvent) => {
+    if (event.type === "config") {
+      onRefreshConfig();
+      setTreeRevision((revision) => revision + 1);
+      setGitRevision((revision) => revision + 1);
+      setGitHistoryRevision((revision) => revision + 1);
+      return;
+    }
     if (config.git) setGitRevision((revision) => revision + 1);
-    if (event.type === "git") return;
+    if (event.type === "git") {
+      if (config.git) setGitHistoryRevision((revision) => revision + 1);
+      return;
+    }
     setTreeRevision((revision) => revision + 1);
     if (selection.view === "commit" || selection.view === "snapshot") return;
     const effectivePath = filePath ?? (requestedReadme || selection.path);
@@ -253,8 +273,14 @@ function Workspace({ config, onSwitchWorkspace }: {
       }
       if (refreshFile) setFileRevision((revision) => revision + 1);
     }
-  }, [config.git, directoryContext, fileMeta?.kind, filePath, requestedReadme, selection]);
-  const liveStatus = useLiveReload(onWatch, settings.liveReload);
+  }, [config.git, directoryContext, fileMeta?.kind, filePath, onRefreshConfig, requestedReadme, selection]);
+  const onReconnect = useCallback(() => {
+    onRefreshConfig();
+    setTreeRevision((revision) => revision + 1);
+    setGitRevision((revision) => revision + 1);
+    setGitHistoryRevision((revision) => revision + 1);
+  }, [onRefreshConfig]);
+  const liveStatus = useLiveReload(onWatch, settings.liveReload, onReconnect);
 
   const restoreScroll = useCallback(() => {
     const saved = savedScroll.current;
@@ -402,7 +428,7 @@ function Workspace({ config, onSwitchWorkspace }: {
         onSelectDiff={openDiff}
         historyPane={<GitHistoryPane selectedPath={selection.path}
           activeFileIsDir={selectedMeta?.isDir ?? (meta.pending && !diffSelection && !gitRef)}
-          selectedCommitHash={commitSelection?.commitRef ?? gitRef} gitRevision={gitRevision}
+          selectedCommitHash={commitSelection?.commitRef ?? gitRef} gitRevision={gitHistoryRevision}
           scope={historyScope} onScopeChange={setHistoryScope} onSelectCommit={selectCommit} />}
         onSelect={onSelect}
         onToggle={() => {
@@ -459,7 +485,8 @@ function Workspace({ config, onSwitchWorkspace }: {
               </div>
             </div>}
             {commitSelection ? (
-              <CommitDetailView commitRef={commitSelection.commitRef} initialFilePath={commitSelection.path} revision={gitRevision}
+              <CommitDetailView commitRef={commitSelection.commitRef} initialFilePath={commitSelection.path}
+                revision={fullGitHash.test(commitSelection.commitRef) ? 0 : gitHistoryRevision}
                 onSelectCommit={openFileCommit} onSelectFile={(path) => navigate({ ...commitSelection, path }, "", true)}
                 onOpenSnapshot={openSnapshot} onCopy={copy} />
             ) : diffSelection ? (
@@ -531,6 +558,7 @@ function Workspace({ config, onSwitchWorkspace }: {
 export default function App() {
   const { t } = useI18n();
   const [attempt, setAttempt] = useState(0);
+  const [configRevision, setConfigRevision] = useState(0);
   const [routeWorkspaceId, setRouteWorkspaceId] = useState(() => getWorkspaceId(window.location.pathname));
   useEffect(() => {
     const onPopState = () => setRouteWorkspaceId(getWorkspaceId(window.location.pathname));
@@ -544,8 +572,12 @@ export default function App() {
     setRouteWorkspaceId(id);
   }, []);
 
-  const load = useCallback((signal: AbortSignal) =>
-    fetchConfig(signal, routeWorkspaceId ? `/w/${routeWorkspaceId}/` : "/"), [routeWorkspaceId]);
+  const refreshConfig = useCallback(() => setConfigRevision((value) => value + 1), []);
+
+  const load = useCallback((signal: AbortSignal) => {
+    void configRevision;
+    return fetchConfig(signal, routeWorkspaceId ? `/w/${routeWorkspaceId}/` : "/");
+  }, [routeWorkspaceId, configRevision]);
   const config = useResource(JSON.stringify(["config", routeWorkspaceId ?? "root", attempt]), load);
 
   useLayoutEffect(() => {
@@ -570,7 +602,7 @@ export default function App() {
       onOpenWorkspace={navigateWorkspace} />;
   }
   if (effectiveConfig) return <Workspace key={routeWorkspaceId ?? "standalone"}
-    config={effectiveConfig} onSwitchWorkspace={navigateWorkspace} />;
+    config={effectiveConfig} onSwitchWorkspace={navigateWorkspace} onRefreshConfig={refreshConfig} />;
 
   return (
     <main className="startup">

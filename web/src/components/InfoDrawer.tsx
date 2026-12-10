@@ -33,8 +33,11 @@ export function InfoDrawer({ open, meta, localhost, headings, dimensions, scroll
   gitEnabled, gitRevision, gitStatus, gitRef, onOpenCommit, onViewFileHistory }: InfoDrawerProps) {
   const { locale, t } = useI18n();
   const gitPath = open && gitEnabled && meta && !meta.isDir && !gitRef ? meta.path : "";
-  const load = useCallback((signal: AbortSignal) => fetchGitFileSummary(gitPath, signal), [gitPath]);
-  const { data: summary, error, pending } = useResource(gitPath ? JSON.stringify([gitPath, gitRevision]) : null, load);
+  const load = useCallback((signal: AbortSignal) => {
+    void gitRevision;
+    return fetchGitFileSummary(gitPath, signal);
+  }, [gitPath, gitRevision]);
+  const { data: summary, error, pending } = useResource(gitPath || null, load);
   const status = summary?.status || gitStatus;
   const commit = summary?.commit;
   const fields: [string, string][] = [];
@@ -98,7 +101,7 @@ export function InfoDrawer({ open, meta, localhost, headings, dimensions, scroll
         </section>
         {gitPath && <section className="drawer-section git-info">
           <h3>{t("git.info.title")}{status && <GitStatusBadge status={status} />}</h3>
-          {pending && <p className="git-info-meta" role="status">{t("git.info.loading")}</p>}
+          {pending && !summary && <p className="git-info-meta" role="status">{t("git.info.loading")}</p>}
           {error && <p className="fp-error" role="alert">{error}</p>}
           {commit && <>
             <div className="git-info-meta">

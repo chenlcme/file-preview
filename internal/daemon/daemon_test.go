@@ -340,3 +340,65 @@ func TestServiceRender(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceDynamicGitInit(t *testing.T) {
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is required for this fixture")
+	}
+	stateDir := testStateDir(t)
+	m := testManager(t, ManagerConfig{StateDir: stateDir})
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "notes.md"), "# notes\n", 0o644)
+
+	rec := openRecord(t, m, dir)
+	if rec.Git {
+		t.Fatal("plain workspace initially reported git=true")
+	}
+	d := NewDaemon(State{Host: DefaultHost, Port: DefaultPort, Token: "test-token", StartedAt: time.Now()}, m, func() {})
+	const loopback = "127.0.0.1:2345"
+
+	res := testDaemonRequest(d, "GET", "/w/"+rec.ID+"/api/config", loopback, "", "")
+	if res.Code != http.StatusOK || strings.Contains(res.Body.String(), `"git":true`) {
+		t.Fatalf("initial config = %d %s", res.Code, res.Body)
+	}
+
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	cmd := exec.Command(gitPath, "init", "--quiet", "--initial-branch=main")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+
+	// Refreshing config on the already-open workspace should immediately recognize Git.
+	res = testDaemonRequest(d, "GET", "/w/"+rec.ID+"/api/config", loopback, "", "")
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"git":true`) {
+		t.Fatalf("config after git init = %d %s", res.Code, res.Body)
+	}
+	res = testDaemonRequest(d, "GET", "/w/"+rec.ID+"/api/git/status", loopback, "", "")
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"notes.md":"?"`) {
+		t.Fatalf("git status after git init = %d %s", res.Code, res.Body)
+	}
+	res = testDaemonRequest(d, "GET", "/api/workspaces", loopback, "", "")
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"git":true`) {
+		t.Fatalf("workspaces list after git init = %d %s", res.Code, res.Body)
+	}
+	records, err := LoadRecordsOnly(stateDir)
+	if err != nil || len(records) != 1 || !records[0].Git {
+		t.Fatalf("persisted records after git init = %+v, err=%v", records, err)
+	}
+
+	// Removing .git should propagate back to config and workspace metadata.
+	if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	res = testDaemonRequest(d, "GET", "/w/"+rec.ID+"/api/config", loopback, "", "")
+	if res.Code != http.StatusOK || strings.Contains(res.Body.String(), `"git":true`) {
+		t.Fatalf("config after git removal = %d %s", res.Code, res.Body)
+	}
+	res = testDaemonRequest(d, "GET", "/api/workspaces", loopback, "", "")
+	if res.Code != http.StatusOK || strings.Contains(res.Body.String(), `"git":true`) {
+		t.Fatalf("workspaces list after git removal = %d %s", res.Code, res.Body)
+	}
+}

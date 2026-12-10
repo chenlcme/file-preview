@@ -274,7 +274,7 @@ func (d *Daemon) serveWorkspace(w http.ResponseWriter, r *http.Request) {
 	d.manager.TouchActivity()
 	subPath := "/" + sub
 	if subPath == "/api" || strings.HasPrefix(subPath, "/api/") {
-		srv, _, err := d.manager.GetServer(id)
+		srv, rec, err := d.manager.GetServer(id)
 		if err != nil {
 			switch {
 			case errors.Is(err, ErrWorkspaceNotFound):
@@ -300,6 +300,9 @@ func (d *Daemon) serveWorkspace(w http.ResponseWriter, r *http.Request) {
 			r2.URL.RawPath = rawRest
 		}
 		srv.ServeHTTP(w, r2)
+		if hasGit := srv.HasGit(); hasGit != rec.Git {
+			d.manager.syncRecordGit(id, hasGit)
+		}
 		return
 	}
 

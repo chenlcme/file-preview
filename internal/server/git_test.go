@@ -770,11 +770,12 @@ func TestGitWatcherSSE(t *testing.T) {
 	wt := filepath.Join(t.TempDir(), "worktree")
 	fixtureGit(t, repo, "worktree", "add", "-qb", "second", wt, "HEAD")
 	s := gitTestServer(t, Config{RootAbs: filepath.Join(wt, "sub")})
-	refs := filepath.Join(s.git.commonDir, "refs")
+	git := s.gitRepo()
+	refs := filepath.Join(git.commonDir, "refs")
 	watches := s.watcher.watcher.WatchList()
-	for _, dir := range []string{s.git.gitDir, filepath.Join(refs, "heads"), filepath.Join(refs, "tags")} {
+	for _, dir := range []string{git.gitDir, filepath.Join(refs, "heads"), filepath.Join(refs, "tags")} {
 		if !slices.Contains(watches, dir) {
-			err := s.watcher.AddGitWatch(s.git.gitDir, s.git.commonDir)
+			err := s.watcher.AddGitWatch(git.gitDir, git.commonDir)
 			if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EMFILE) {
 				t.Skipf("watch limit: %v", err)
 			}
@@ -782,7 +783,7 @@ func TestGitWatcherSSE(t *testing.T) {
 		}
 	}
 	for _, dir := range watches {
-		for _, root := range []string{s.git.gitDir, s.git.commonDir} {
+		for _, root := range []string{git.gitDir, git.commonDir} {
 			if strings.HasPrefix(dir, filepath.Join(root, "objects")) || strings.HasPrefix(dir, filepath.Join(root, "logs")) {
 				t.Fatalf("unexpected Git watch: %s", dir)
 			}
@@ -846,9 +847,9 @@ func TestGitWatcherSSE(t *testing.T) {
 		case <-time.After(3 * eventDebounce):
 		}
 	}
-	writeFixture(t, s.git.gitDir, "unrelated", "noise")
-	writeFixture(t, s.git.commonDir, "logs/watcher-test", "noise")
-	writeFixture(t, s.git.commonDir, "objects/watcher-test", "noise")
+	writeFixture(t, git.gitDir, "unrelated", "noise")
+	writeFixture(t, git.commonDir, "logs/watcher-test", "noise")
+	writeFixture(t, git.commonDir, "objects/watcher-test", "noise")
 	quiet()
 	fixtureGit(t, repo, "branch", "feature/team/one", "HEAD")
 	expect()
@@ -862,7 +863,7 @@ func TestGitWatcherSSE(t *testing.T) {
 	fixtureGit(t, wt, "add", "--", "other")
 	expect()
 	quiet()
-	if _, err := os.Stat(filepath.Join(s.git.gitDir, "index.lock")); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(git.gitDir, "index.lock")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("index.lock: %v", err)
 	}
 }
@@ -934,5 +935,122 @@ func TestGitWatcherControlDirectories(t *testing.T) {
 	case e := <-events:
 		t.Errorf("unexpected second event: %+v", e)
 	case <-time.After(3 * eventDebounce):
+	}
+}
+
+func TestGitDynamicInitAndRemove(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	dir := t.TempDir()
+	writeFixture(t, dir, "hello.txt", "initial\n")
+	s := gitTestServer(t, Config{RootAbs: dir})
+	if s.HasGit() {
+		t.Fatal("plain directory reported git before init")
+	}
+	if _, ok := getJSON[map[string]any](t, s, "/api/config")["git"]; ok {
+		t.Fatal("non-Git config contained git")
+	}
+	gitRequest(t, s, gitURL("status"), http.StatusNotFound)
+
+	events, cancel := s.watcher.Subscribe()
+	defer cancel()
+	waitForEvent := func(wantType string) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case e, ok := <-events:
+				if !ok {
+					t.Fatalf("event stream closed waiting for %q", wantType)
+				}
+				if e.Type == wantType {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for %q event", wantType)
+			}
+		}
+	}
+
+	fixtureGit(t, dir, "init", "-q", "-b", "main")
+	fixtureGit(t, dir, "config", "--local", "user.name", "Test Author")
+	fixtureGit(t, dir, "config", "--local", "user.email", "author@example.org")
+	waitForEvent("config")
+
+	if !s.HasGit() {
+		t.Fatal("server did not recognize newly initialized git repository")
+	}
+	if cfg := getJSON[map[string]any](t, s, "/api/config"); cfg["git"] != true {
+		t.Fatalf("config after git init = %v", cfg)
+	}
+	st := getJSON[GitStatusResponse](t, s, gitURL("status"))
+	if !st.Unborn || st.Branch != "main" || st.FileStatus["hello.txt"] != "?" {
+		t.Fatalf("status after git init = %+v", st)
+	}
+
+	// Verify Git watches were attached dynamically without restarting the server.
+	fixtureCommit(t, dir, "initial commit")
+	waitForEvent("git")
+	st = getJSON[GitStatusResponse](t, s, gitURL("status"))
+	if st.Unborn || st.Counts.Total != 0 {
+		t.Fatalf("status after commit = %+v", st)
+	}
+
+	// Empty commit on an existing branch only updates the branch ref (not index)
+	// and should still emit a git event and appear in root log.
+	emptyHash := fixtureGit(t, dir, "commit", "--allow-empty", "-qm", "empty follow-up")
+	_ = emptyHash
+	waitForEvent("git")
+	log := getJSON[GitLogResponse](t, s, gitURL("log"))
+	if len(log.Commits) != 2 || log.Commits[0].Subject != "empty follow-up" || log.Commits[1].Subject != "initial commit" {
+		t.Fatalf("log after empty commit = %+v", log)
+	}
+
+	// Removing .git should cleanly degrade back to a plain directory.
+	if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	waitForEvent("config")
+	if s.HasGit() {
+		t.Fatal("server still reported git after .git removal")
+	}
+	if _, ok := getJSON[map[string]any](t, s, "/api/config")["git"]; ok {
+		t.Fatal("config still contained git after .git removal")
+	}
+	gitRequest(t, s, gitURL("status"), http.StatusNotFound)
+}
+
+func TestGitRefreshOnConfigAndParentInit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	parent := t.TempDir()
+	sub := filepath.Join(parent, "sub")
+	writeFixture(t, sub, "doc.md", "# hi\n")
+	s := gitTestServer(t, Config{RootAbs: sub, LazyWatch: true})
+	if s.HasGit() {
+		t.Fatal("plain subdirectory reported git before init")
+	}
+	if _, ok := getJSON[map[string]any](t, s, "/api/config")["git"]; ok {
+		t.Fatal("config contained git before init")
+	}
+
+	fixtureGit(t, parent, "init", "-q", "-b", "main")
+	if cfg := getJSON[map[string]any](t, s, "/api/config"); cfg["git"] != true {
+		t.Fatalf("config after parent git init = %v", cfg)
+	}
+	st := getJSON[GitStatusResponse](t, s, gitURL("status"))
+	if !st.Unborn || st.FileStatus["doc.md"] != "?" {
+		t.Fatalf("status after parent git init = %+v", st)
+	}
+
+	// Direct /api/git/* request after .git removal should re-validate and return 404.
+	if err := os.RemoveAll(filepath.Join(parent, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	gitRequest(t, s, gitURL("status"), http.StatusNotFound)
+	if s.HasGit() {
+		t.Fatal("server still reported git after parent .git removal")
 	}
 }

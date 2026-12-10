@@ -38,6 +38,10 @@ type gitRepo struct {
 }
 
 func detectGitRepo(rootAbs string) *gitRepo {
+	return detectGitRepoContext(context.Background(), rootAbs)
+}
+
+func detectGitRepoContext(ctx context.Context, rootAbs string) *gitRepo {
 	if _, err := exec.LookPath("git"); err != nil {
 		return nil
 	}
@@ -46,7 +50,7 @@ func detectGitRepo(rootAbs string) *gitRepo {
 		return nil
 	}
 	g := &gitRepo{repoRoot: rootAbs}
-	out, err := g.runGit(context.Background(), 5*time.Second, 64<<10, "-C", rootAbs, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
+	out, err := g.runGit(ctx, 5*time.Second, 64<<10, "-C", rootAbs, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
 	if err != nil {
 		return nil
 	}
@@ -55,7 +59,7 @@ func detectGitRepo(rootAbs string) *gitRepo {
 		// rev-parse separates results with newlines, also legal in directory names.
 		names = nil
 		for _, flag := range []string{"--show-toplevel", "--git-dir", "--git-common-dir"} {
-			out, err := g.runGit(context.Background(), 5*time.Second, 64<<10, "-C", rootAbs, "rev-parse", flag)
+			out, err := g.runGit(ctx, 5*time.Second, 64<<10, "-C", rootAbs, "rev-parse", flag)
 			if err != nil {
 				return nil
 			}
@@ -80,6 +84,34 @@ func detectGitRepo(rootAbs string) *gitRepo {
 		g.subPrefix = filepath.ToSlash(rel)
 	}
 	return g
+}
+
+func sameGitRepo(a, b *gitRepo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.repoRoot == b.repoRoot &&
+		a.gitDir == b.gitDir &&
+		a.commonDir == b.commonDir &&
+		a.subPrefix == b.subPrefix
+}
+
+func (g *gitRepo) stillValid() bool {
+	if g == nil {
+		return false
+	}
+	if _, err := os.Stat(g.gitDir); err != nil {
+		return false
+	}
+	if g.commonDir != g.gitDir {
+		if _, err := os.Stat(g.commonDir); err != nil {
+			return false
+		}
+	}
+	if _, err := os.Stat(filepath.Join(g.repoRoot, ".git")); err != nil {
+		return false
+	}
+	return true
 }
 
 func (g *gitRepo) runGit(ctx context.Context, timeout time.Duration, maxBytes int64, args ...string) ([]byte, error) {
@@ -578,8 +610,14 @@ func (g *gitRepo) Log(ctx context.Context, relPath string, limit, skip int) (*Gi
 	if err != nil {
 		return nil, err
 	}
-	out, err := g.read(ctx, "log", "--no-follow", "--no-notes", "--no-show-signature", "--decorate=short", "-z",
-		"--skip="+strconv.Itoa(max(0, skip)), "--max-count="+strconv.Itoa(limit+1), "--date=iso-strict", commitFormat, head, "--", scope)
+	args := []string{
+		"log", "--no-patch", "--no-follow", "--no-notes", "--no-show-signature", "--decorate=short", "-z",
+		"--skip=" + strconv.Itoa(max(0, skip)), "--max-count=" + strconv.Itoa(limit+1), "--date=iso-strict", commitFormat, head,
+	}
+	if scope != "." {
+		args = append(args, "--", scope)
+	}
+	out, err := g.read(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -819,7 +857,7 @@ func (g *gitRepo) isTracked(ctx context.Context, repoPath string) (bool, error) 
 	return err == nil, err
 }
 
-func (s *Server) openWorkspaceFile(rel string) (*os.File, fs.FileInfo, error) {
+func (s *Server) openWorkspaceFile(g *gitRepo, rel string) (*os.File, fs.FileInfo, error) {
 	name, _, err := s.resolve(rel)
 	if err != nil {
 		return nil, nil, err
@@ -829,7 +867,7 @@ func (s *Server) openWorkspaceFile(rel string) (*os.File, fs.FileInfo, error) {
 		return nil, nil, err
 	}
 	abs := filepath.Join(s.guard.RootAbs, name)
-	if s.git.isControlPath(abs) {
+	if g != nil && g.isControlPath(abs) {
 		return nil, nil, errInvalidPath
 	}
 	return s.openFile(name)
@@ -950,7 +988,7 @@ func (g *gitRepo) Diff(ctx context.Context, s *Server, relPath, scope, ref, oldR
 		if err != nil {
 			return nil, err
 		}
-		file, info, err := s.openWorkspaceFile(rel)
+		file, info, err := s.openWorkspaceFile(g, rel)
 		if err != nil && (!tracked || !errors.Is(err, fs.ErrNotExist)) {
 			return nil, err
 		}
@@ -1108,7 +1146,7 @@ func (g *gitRepo) Blame(ctx context.Context, s *Server, relPath, ref string) (*G
 		if !tracked {
 			return emptyBlame("untracked"), nil
 		}
-		file, info, err := s.openWorkspaceFile(rel)
+		file, info, err := s.openWorkspaceFile(g, rel)
 		if err != nil {
 			return nil, err
 		}

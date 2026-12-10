@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"log"
@@ -27,13 +28,18 @@ type Event struct {
 
 // Watcher maintains recursive directory watches and fans changes out to SSE clients.
 type Watcher struct {
-	root        string
-	watcher     *fsnotify.Watcher
-	dirs        map[string]struct{}
-	done        chan struct{}
-	gitRequests chan gitWatchRequest
-	gitDirs     map[string]gitWatchKind // owned by run, including registration
-	controlDirs []string
+	root         string
+	watcher      *fsnotify.Watcher
+	dirs         map[string]struct{}
+	done         chan struct{}
+	ctx          context.Context
+	cancel       context.CancelFunc
+	onRepoChange func(context.Context)
+	repoNotify   chan struct{}
+	repoDone     chan struct{}
+	gitRequests  chan gitWatchRequest
+	gitDirs      map[string]gitWatchKind // owned by run, including registration
+	controlDirs  []string
 
 	mu      sync.Mutex
 	clients map[chan Event]struct{}
@@ -47,6 +53,7 @@ const (
 	gitCommon
 	gitRefsParent
 	gitRefs
+	gitReftable
 )
 
 type gitWatchRequest struct {
@@ -55,31 +62,69 @@ type gitWatchRequest struct {
 }
 
 func NewWatcher(root string, controlDirs ...string) (*Watcher, error) {
+	return newWatcher(root, nil, controlDirs...)
+}
+
+func newWatcher(root string, onRepoChange func(context.Context), controlDirs ...string) (*Watcher, error) {
 	notify, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	w := &Watcher{
 		root: root, watcher: notify, dirs: make(map[string]struct{}), controlDirs: controlDirs,
-		done: make(chan struct{}), clients: make(map[chan Event]struct{}),
+		done: make(chan struct{}), ctx: ctx, cancel: cancel, onRepoChange: onRepoChange,
+		repoNotify: make(chan struct{}, 1), repoDone: make(chan struct{}),
+		clients:     make(map[chan Event]struct{}),
 		gitRequests: make(chan gitWatchRequest), gitDirs: make(map[string]gitWatchKind),
 	}
 	if err := w.addTree(root); err != nil {
+		cancel()
 		_ = notify.Close()
 		return nil, err
+	}
+	if onRepoChange != nil {
+		go w.runRepoWorker()
+	} else {
+		close(w.repoDone)
 	}
 	go w.run()
 	return w, nil
 }
 
+func (w *Watcher) runRepoWorker() {
+	defer close(w.repoDone)
+	for {
+		select {
+		case <-w.ctx.Done():
+			return
+		case <-w.repoNotify:
+			w.onRepoChange(w.ctx)
+		}
+	}
+}
+
 func (w *Watcher) AddGitWatch(gitDir, commonDir string) error {
+	return w.SetGitWatch(gitDir, commonDir)
+}
+
+func (w *Watcher) SetGitWatch(gitDir, commonDir string) error {
 	req := gitWatchRequest{gitDir, commonDir, make(chan error, 1)}
 	select {
 	case w.gitRequests <- req:
-		return <-req.result
+		select {
+		case err := <-req.result:
+			return err
+		case <-w.done:
+			return fs.ErrClosed
+		}
 	case <-w.done:
 		return fs.ErrClosed
 	}
+}
+
+func (w *Watcher) Notify(kind string) {
+	w.broadcast(Event{Type: kind, TS: time.Now().UnixMilli()})
 }
 
 func (w *Watcher) watchGitDir(dir string, kind gitWatchKind) error {
@@ -126,11 +171,19 @@ func (w *Watcher) watchRefs(root string) error {
 }
 
 func (w *Watcher) registerGit(req gitWatchRequest) error {
+	for dir := range w.gitDirs {
+		if _, kept := w.dirs[dir]; !kept {
+			_ = w.watcher.Remove(dir)
+		}
+		delete(w.gitDirs, dir)
+	}
+	if req.gitDir == "" {
+		w.controlDirs = nil
+		return nil
+	}
 	w.controlDirs = []string{req.gitDir, req.commonDir}
 	for _, dir := range w.controlDirs {
-		if _, watched := w.dirs[dir]; watched {
-			w.removeTree(dir)
-		}
+		w.removeTree(dir)
 	}
 	err := w.watchGitDir(req.gitDir, gitControl)
 	if req.commonDir != req.gitDir {
@@ -138,37 +191,48 @@ func (w *Watcher) registerGit(req gitWatchRequest) error {
 	}
 	refs := filepath.Join(req.commonDir, "refs")
 	// Keep the parent watch so a pruned heads/tags directory can reappear.
-	return errors.Join(err, w.watchGitDir(refs, gitRefsParent),
+	err = errors.Join(err, w.watchGitDir(refs, gitRefsParent),
 		w.watchRefs(filepath.Join(refs, "heads")), w.watchRefs(filepath.Join(refs, "tags")))
+	reftable := filepath.Join(req.commonDir, "reftable")
+	if info, statErr := os.Lstat(reftable); statErr == nil && info.IsDir() {
+		err = errors.Join(err, w.watchGitDir(reftable, gitReftable))
+	}
+	return err
 }
 
-func (w *Watcher) gitEvent(ev fsnotify.Event) (handled, changed bool) {
+func (w *Watcher) gitEvent(ev fsnotify.Event) (handled, changed, repoChanged bool) {
 	parent := w.gitDirs[filepath.Dir(ev.Name)]
 	self := w.gitDirs[ev.Name]
 	if parent == 0 && self == 0 {
 		// Removals of ref subtrees can leave already-queued child events.
 		for _, dir := range w.controlDirs {
 			if withinDir(dir, ev.Name) {
-				return true, false
+				return true, false, false
 			}
 		}
-		return false, false
+		return false, false, false
 	}
 	if ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) == 0 {
-		return true, false
+		return true, false, false
+	}
+	if (self == gitControl || self == gitCommon) && (ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename)) {
+		return true, false, true
 	}
 	name := filepath.Base(ev.Name)
 	switch parent {
 	case gitControl:
+		if name == "HEAD" && ev.Has(fsnotify.Remove) {
+			return true, true, true
+		}
 		switch name {
 		case "HEAD", "index", "MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "FETCH_HEAD", "packed-refs", "ORIG_HEAD":
-			return true, true
+			return true, true, false
 		}
 	case gitCommon:
-		return true, name == "packed-refs"
+		return true, name == "packed-refs", false
 	case gitRefsParent, gitRefs:
 		if parent == gitRefsParent && name != "heads" && name != "tags" || strings.HasSuffix(name, ".lock") {
-			return true, false
+			return true, false, false
 		}
 		if self == gitRefs && (ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename)) {
 			for dir := range w.gitDirs {
@@ -185,9 +249,11 @@ func (w *Watcher) gitEvent(ev fsnotify.Event) (handled, changed bool) {
 				}
 			}
 		}
-		return true, true
+		return true, true, false
+	case gitReftable:
+		return true, !strings.HasSuffix(name, ".lock"), false
 	}
-	return true, false
+	return true, false, false
 }
 
 func (w *Watcher) addTree(root string) error {
@@ -248,6 +314,9 @@ func (w *Watcher) Subscribe() (<-chan Event, func()) {
 func (w *Watcher) broadcast(event Event) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
 	for client := range w.clients {
 		select {
 		case client <- event:
@@ -258,6 +327,7 @@ func (w *Watcher) broadcast(event Event) {
 
 func (w *Watcher) run() {
 	defer close(w.done)
+	defer w.cancel()
 	defer func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -276,6 +346,7 @@ func (w *Watcher) run() {
 	}
 	pending := make(map[eventKey]pendingEvent)
 	var order uint64
+	var repoCheckDue time.Time
 	timer := time.NewTimer(eventDebounce)
 	timer.Stop()
 	defer timer.Stop()
@@ -292,6 +363,16 @@ func (w *Watcher) run() {
 			due:   now.Add(eventDebounce), order: order,
 		}
 	}
+	scheduleRepoCheck := func() {
+		if w.onRepoChange == nil {
+			return
+		}
+		if tick == nil {
+			timer.Reset(eventDebounce)
+			tick = timer.C
+		}
+		repoCheckDue = time.Now().Add(eventDebounce)
+	}
 
 	events, watchErrors := w.watcher.Events, w.watcher.Errors
 	for events != nil || watchErrors != nil {
@@ -303,9 +384,12 @@ func (w *Watcher) run() {
 				events = nil
 				continue
 			}
-			if handled, changed := w.gitEvent(ev); handled {
+			if handled, changed, repoChanged := w.gitEvent(ev); handled {
 				if changed {
 					queue("git", "", false)
+				}
+				if repoChanged {
+					scheduleRepoCheck()
 				}
 				continue
 			}
@@ -328,6 +412,9 @@ func (w *Watcher) run() {
 			}
 			if isDir && (ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename)) {
 				w.removeTree(ev.Name)
+			}
+			if relative == ".git" && ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) != 0 {
+				scheduleRepoCheck()
 			}
 			for _, op := range []struct {
 				flag fsnotify.Op
@@ -364,6 +451,17 @@ func (w *Watcher) run() {
 			for _, item := range ready {
 				w.broadcast(item.event)
 			}
+			if !repoCheckDue.IsZero() {
+				if !repoCheckDue.After(now) {
+					repoCheckDue = time.Time{}
+					select {
+					case w.repoNotify <- struct{}{}:
+					default:
+					}
+				} else if next.IsZero() || repoCheckDue.Before(next) {
+					next = repoCheckDue
+				}
+			}
 			if !next.IsZero() {
 				timer.Reset(time.Until(next))
 				tick = timer.C
@@ -375,5 +473,6 @@ func (w *Watcher) run() {
 func (w *Watcher) Close() error {
 	err := w.watcher.Close()
 	<-w.done
+	<-w.repoDone
 	return err
 }

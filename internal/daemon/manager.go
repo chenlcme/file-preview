@@ -323,7 +323,10 @@ func (m *Manager) Open(targetPath string) (rec WorkspaceRecord, mode string, ini
 	if err != nil {
 		return WorkspaceRecord{}, "", "", err
 	}
-	_ = srv
+	if hasGit := srv.RefreshGit(); loadedRec.Git != hasGit {
+		m.touchRecord(rec.ID, hasGit)
+		loadedRec.Git = hasGit
+	}
 	return loadedRec, mode, initialPath, nil
 }
 
@@ -396,6 +399,18 @@ func (m *Manager) touchRecord(id string, hasGit bool) {
 	if dirty {
 		_ = m.saveLocked()
 	}
+}
+
+func (m *Manager) syncRecordGit(id string, hasGit bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.records[id]
+	if !ok || rec.Git == hasGit {
+		return
+	}
+	rec.Git = hasGit
+	m.records[id] = rec
+	_ = m.saveLocked()
 }
 
 // CloseWorkspace unregisters a workspace matched by ID or filesystem path.
@@ -507,7 +522,10 @@ func (m *Manager) List(local bool) []WorkspaceInfo {
 			info.Active = true
 			info.Watching = watching
 			info.SSEClients = sse
-			info.Git = srv.HasGit()
+			info.Git = srv.RefreshGit()
+			if rec.Git != info.Git {
+				m.syncRecordGit(rec.ID, info.Git)
+			}
 		}
 		out = append(out, info)
 	}
