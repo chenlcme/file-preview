@@ -447,6 +447,85 @@ func (g *gitRepo) Status(ctx context.Context) (*GitStatusResponse, error) {
 	return s, nil
 }
 
+type GitBranchInfo struct {
+	Name       string `json:"name"`
+	Remote     bool   `json:"remote,omitempty"`
+	Current    bool   `json:"current,omitempty"`
+	Hash       string `json:"hash"`
+	ShortHash  string `json:"shortHash"`
+	Subject    string `json:"subject"`
+	AuthorDate string `json:"authorDate"`
+	Upstream   string `json:"upstream,omitempty"`
+	Ahead      int    `json:"ahead,omitempty"`
+	Behind     int    `json:"behind,omitempty"`
+}
+
+type GitBranchesResponse struct {
+	Local  []GitBranchInfo `json:"local"`
+	Remote []GitBranchInfo `json:"remote"`
+}
+
+var (
+	aheadTrackPattern  = regexp.MustCompile(`ahead (\d+)`)
+	behindTrackPattern = regexp.MustCompile(`behind (\d+)`)
+)
+
+func (g *gitRepo) Branches(ctx context.Context) (*GitBranchesResponse, error) {
+	const format = "--format=%(HEAD)%1f%(refname)%1f%(refname:short)%1f%(objectname)%1f%(objectname:short=7)%1f%(contents:subject)%1f%(committerdate:iso-strict)%1f%(upstream:short)%1f%(upstream:track)%1f%(symref)%00"
+	out, err := g.read(ctx, "for-each-ref", "--sort=-committerdate", format, "refs/heads", "refs/remotes")
+	if err != nil {
+		return nil, err
+	}
+	res := &GitBranchesResponse{Local: []GitBranchInfo{}, Remote: []GitBranchInfo{}}
+	for record := range strings.SplitSeq(string(out), "\x00") {
+		record = strings.TrimPrefix(record, "\n")
+		if record == "" {
+			continue
+		}
+		fields := strings.Split(record, "\x1f")
+		if len(fields) != 10 {
+			return nil, errGitData
+		}
+		if fields[9] != "" {
+			continue // skip symbolic refs such as origin/HEAD
+		}
+		isRemote := strings.HasPrefix(fields[1], "refs/remotes/")
+		info := GitBranchInfo{
+			Name:       fields[2],
+			Remote:     isRemote,
+			Current:    !isRemote && fields[0] == "*",
+			Hash:       fields[3],
+			ShortHash:  fields[4],
+			Subject:    fields[5],
+			AuthorDate: fields[6],
+			Upstream:   fields[7],
+		}
+		if track := fields[8]; track != "" {
+			if m := aheadTrackPattern.FindStringSubmatch(track); m != nil {
+				info.Ahead, _ = strconv.Atoi(m[1])
+			}
+			if m := behindTrackPattern.FindStringSubmatch(track); m != nil {
+				info.Behind, _ = strconv.Atoi(m[1])
+			}
+		}
+		if isRemote {
+			res.Remote = append(res.Remote, info)
+		} else {
+			res.Local = append(res.Local, info)
+		}
+	}
+	// Pin the current branch at the top of local branches.
+	for i := 1; i < len(res.Local); i++ {
+		if res.Local[i].Current {
+			cur := res.Local[i]
+			copy(res.Local[1:i+1], res.Local[:i])
+			res.Local[0] = cur
+			break
+		}
+	}
+	return res, nil
+}
+
 func (g *gitRepo) commitID(ctx context.Context, ref string) (string, error) {
 	if err := validateGitRef(ref, false); err != nil {
 		return "", err
@@ -589,7 +668,7 @@ func parseCommit(record string) (GitCommitSummary, error) {
 	return c, nil
 }
 
-func (g *gitRepo) Log(ctx context.Context, relPath string, limit, skip int) (*GitLogResponse, error) {
+func (g *gitRepo) Log(ctx context.Context, relPath string, limit, skip int, allBranches bool) (*GitLogResponse, error) {
 	scope := g.scope()
 	if relPath != "" {
 		clean, err := validateWorkspacePath(relPath)
@@ -597,28 +676,39 @@ func (g *gitRepo) Log(ctx context.Context, relPath string, limit, skip int) (*Gi
 			return nil, err
 		}
 		scope = path.Join(g.subPrefix, clean)
+		allBranches = false
 	}
 	if limit <= 0 {
 		limit = 50
 	}
 	limit = min(100, limit)
 	result := &GitLogResponse{Commits: []GitCommitSummary{}}
-	head, err := g.commitID(ctx, "HEAD")
-	if errors.Is(err, fs.ErrNotExist) {
-		return result, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	args := []string{
-		"log", "--no-patch", "--no-follow", "--no-notes", "--no-show-signature", "--decorate=short", "-z",
-		"--skip=" + strconv.Itoa(max(0, skip)), "--max-count=" + strconv.Itoa(limit+1), "--date=iso-strict", commitFormat, head,
+		"log", "--no-patch", "--no-follow", "--no-notes", "--no-show-signature", "--decorate=short", "--date-order", "-z",
+		"--skip=" + strconv.Itoa(max(0, skip)), "--max-count=" + strconv.Itoa(limit+1), "--date=iso-strict", commitFormat,
+	}
+	if allBranches {
+		args = append(args, "--exclude=refs/stash", "--all")
+	} else {
+		head, err := g.commitID(ctx, "HEAD")
+		if errors.Is(err, fs.ErrNotExist) {
+			return result, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, head)
 	}
 	if scope != "." {
 		args = append(args, "--", scope)
 	}
 	out, err := g.read(ctx, args...)
 	if err != nil {
+		if allBranches && gitExitCode(err, 128) {
+			if _, headErr := g.commitID(ctx, "HEAD"); errors.Is(headErr, fs.ErrNotExist) {
+				return result, nil
+			}
+		}
 		return nil, err
 	}
 	for record := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
@@ -1000,6 +1090,36 @@ func (g *gitRepo) Diff(ctx context.Context, s *Server, relPath, scope, ref, oldR
 			}
 		}
 		oldRef = "INDEX"
+	case "head":
+		tracked, err := g.isTracked(ctx, repoPath)
+		if err != nil {
+			return nil, err
+		}
+		file, info, err := s.openWorkspaceFile(g, rel)
+		if err != nil && (!tracked || !errors.Is(err, fs.ErrNotExist)) {
+			return nil, err
+		}
+		if file != nil {
+			defer file.Close()
+			workSize = info.Size()
+			if !tracked {
+				return d, d.untracked(file, workSize)
+			}
+		}
+		revision, err = g.commitID(ctx, "HEAD")
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if revision == "" {
+			if file != nil {
+				if err := d.untracked(file, workSize); err != nil {
+					return d, err
+				}
+				d.Status = "A"
+			}
+			return d, nil
+		}
+		oldRef = "HEAD"
 	case "staged":
 		command = append(command, "--cached")
 		revision, err = g.commitID(ctx, "HEAD")
@@ -1057,7 +1177,7 @@ func (g *gitRepo) Diff(ctx context.Context, s *Server, relPath, scope, ref, oldR
 		}
 		d.parsePatch(out)
 	}
-	if !found && scope != "unstaged" {
+	if !found && scope != "unstaged" && scope != "head" {
 		source := newRef
 		if scope == "commit" {
 			source = revision

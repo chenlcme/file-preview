@@ -52,6 +52,15 @@ func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {
 	writeGitJSON(w, result, err)
 }
 
+func (s *Server) gitBranches(w http.ResponseWriter, r *http.Request) {
+	g := s.requireGit(w)
+	if g == nil {
+		return
+	}
+	result, err := g.Branches(r.Context())
+	writeGitJSON(w, result, err)
+}
+
 func (s *Server) gitDiff(w http.ResponseWriter, r *http.Request) {
 	g := s.requireGit(w)
 	if g == nil {
@@ -84,7 +93,8 @@ func (s *Server) gitLog(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := g.Log(r.Context(), q.Get("path"), limit, skip)
+	allBranches := q.Get("all") == "1" || q.Get("all") == "true"
+	result, err := g.Log(r.Context(), q.Get("path"), limit, skip, allBranches)
 	writeGitJSON(w, result, err)
 }
 

@@ -86,7 +86,7 @@ export type SidebarPosition = "left" | "right";
 export type MarkdownWidth = "full" | "comfortable" | "wide";
 export type ViewerMode = "rendered" | "source" | "split" | "tree" | "table" | "preview" | "diff";
 export type SidebarTab = "files" | "changes" | "history";
-export type DiffScope = "unstaged" | "staged" | "commit";
+export type DiffScope = "unstaged" | "staged" | "commit" | "head";
 export type DiffLayout = "unified" | "split";
 
 export interface GitChangeEntry {
@@ -113,6 +113,24 @@ export interface GitStatus {
   dirStatus: Record<string, string>;
   ignored: string[];
   counts: { staged: number; unstaged: number; untracked: number; conflicted: number; total: number };
+}
+
+export interface GitBranchInfo {
+  name: string;
+  remote?: boolean;
+  current?: boolean;
+  hash: string;
+  shortHash: string;
+  subject: string;
+  authorDate: string;
+  upstream?: string;
+  ahead?: number;
+  behind?: number;
+}
+
+export interface GitBranchesResponse {
+  local: GitBranchInfo[];
+  remote: GitBranchInfo[];
 }
 
 export interface GitDiffLine {

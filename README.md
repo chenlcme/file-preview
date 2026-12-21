@@ -17,14 +17,15 @@
 ## Features
 
 - **Zero-dependency single binary**: Go backend (`net/http` + `embed.FS`) with the React UI, KaTeX, Mermaid, Highlight.js, and `pdfjs-dist` bundled inside.
-- **Shared daemon & multi-workspace Hub**: Open any folder or focus on a file. `fp` starts or reuses the background daemon, registers the workspace, opens the browser, and returns immediately once the preview is ready. The Hub at `http://127.0.0.1:8765/` by default lets you switch between workspaces. The CLI finds a fallback port if the default is busy and restarts an incompatible daemon after a version change.
+- **Shared daemon & multi-workspace Hub**: Open any folder or focus on a file. `fp` starts or reuses the background daemon, registers the workspace, prints the preview URL (pass `-o` / `--open` to open the browser), and returns immediately once the preview is ready. The Hub at `http://127.0.0.1:8765/` by default lets you switch between workspaces. The CLI finds a fallback port if the default is busy and restarts an incompatible daemon after a version change.
 - **Live reload with idle cleanup**: `fsnotify` watches your workspace and `.git` state (`HEAD`, `index`, refs), refreshing active previews, diffs, and status via SSE (`/api/events`) while preserving scroll position. With no connected preview, the watcher suspends after 5 minutes of inactivity and resumes on demand. The daemon exits after 30 minutes of inactivity by default when no previews are connected.
 - **Standalone mode**: Use `-f` / `--foreground` to run a single workspace in the foreground. Binding to a non-loopback host such as `-H 0.0.0.0` automatically uses this mode for LAN sharing.
 - **Git project support (read-only)**: Automatically detects Git repositories (including subdirectories and worktrees) with zero extra Go dependencies and silent fallback in non-Git folders:
-  - Sidebar `Files / Changes / History` tabs and a bottom status bar branch + ahead/behind badge.
+  - Sidebar `Files / Changes / History` tabs with a multi-branch SVG commit graph (`All branches / Branch / File`), plus a bottom status bar with a read-only Branches popover and semantic change breakdown chips (`U`, `+`, `~`, `?`).
   - Multi-level directory and filename status coloring with per-directory change breakdown chips (`U`, `M`, `+`, `D`, `R`) and `.gitignore` dimming.
-  - Unified and Split syntax-highlighted Diffs (bidirectional from Changes or top bar), Before/After image comparison, and binary size summaries.
-  - Paginated workspace/file commit history, commit detail view, historical file snapshots reusing all built-in viewers, on-demand line-level Blame, and latest commit info in the Info drawer.
+  - Unified and Split syntax-highlighted Diffs with word-level inline highlighting and hunk navigation (`⌥↑/⌥↓` / `Alt+↑/↓`), Before/After image comparison, and binary size summaries.
+  - Source View Git change gutter bars, subtle row tints, click-to-peek inline diff cards, change navigation, and a translucent right-side Code Minimap.
+  - Paginated commit history, commit detail view, historical file snapshots reusing all built-in viewers, on-demand line-level Blame, and latest commit info in the Info drawer.
 - **Fast navigation**: Resizable & collapsible file tree (left or right edge), breadcrumb dropdown menus to jump between siblings or folders, and `⌘K` / `Ctrl+K` fuzzy file search.
 - **Personalization & i18n**: Settings modal (`⌘,` / `Ctrl+,`) saved to `~/.config/fp/settings.json` for Light/Dark/System themes, 4 accents, English/简体中文 UI, font sizes, line numbers, and word wrap.
 
@@ -65,9 +66,9 @@ make build          # outputs ./bin/fp (optional: make install)
 ### Usage
 
 ```bash
-fp                                     # register the current directory, open the browser, then exit the CLI
-fp README.md                           # register the workspace, open README.md, then exit the CLI
-fp -f . -p 9000 -H 0.0.0.0 --no-open   # standalone foreground server for LAN sharing
+fp                                     # register the current directory, print the URL, then exit the CLI
+fp README.md -o                        # register the workspace, open README.md in your browser, then exit
+fp -f . -p 9000 -H 0.0.0.0             # standalone foreground server for LAN sharing
 fp . --hide-hidden                     # hide dotfiles and node_modules by default
 ```
 
@@ -77,7 +78,7 @@ fp . --hide-hidden                     # hide dotfiles and node_modules by defau
 | `-H, --host <host>` | `127.0.0.1` | Listen address. A non-loopback host runs standalone in the foreground |
 | `-f, --foreground` | `false` | Run a standalone foreground process |
 | `--idle-timeout <duration>` | `30m` or `$FP_IDLE_TIMEOUT` | Daemon idle timeout. Set to `0` to disable automatic exit |
-| `--no-open` | `false` | Do not open a browser window automatically |
+| `-o, --open` | `false` | Open the preview URL in your browser automatically |
 | `--show-hidden` / `--hide-hidden` | Show | Show or hide dotfiles and `node_modules` by default |
 | `-v, --version` / `-h, --help` | — | Print version or CLI usage and exit |
 

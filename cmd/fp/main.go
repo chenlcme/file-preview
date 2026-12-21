@@ -26,7 +26,7 @@ import (
 	"github.com/chenlcme/file-preview/internal/server"
 )
 
-var version = "0.3.2"
+var version = "0.4.0"
 
 const usage = `Usage: fp [options] [path]
        fp daemon <command>
@@ -39,7 +39,7 @@ Preview a local file or directory in your browser.
   -H, --host <host>  Listen on this host (default 127.0.0.1)
   -f, --foreground    Run a standalone server
       --idle-timeout  Daemon idle duration (default 30m, 0 disables)
-      --no-open      Do not open the browser
+  -o, --open         Open the preview in your browser
       --show-hidden  Show hidden files by default (default true)
       --hide-hidden  Hide dotfiles and node_modules by default
   -v, --version     Print the version
@@ -54,7 +54,7 @@ type options struct {
 	foreground          bool
 	idleTimeout         time.Duration
 	idleTimeoutExplicit bool
-	noOpen              bool
+	open                bool
 	showHidden          bool
 	showHiddenExplicit  bool
 	version             bool
@@ -137,14 +137,16 @@ func parseOptions(args []string) (options, error) {
 	if err != nil {
 		return options{}, err
 	}
-	var hideHidden bool
+	var hideHidden, noOpen bool
 	flags := newFlags("fp")
 	bindListenFlags(flags, &opts)
 	bindIdleFlag(flags, &opts)
 	bindHelpFlags(flags, &opts.help)
 	flags.BoolVar(&opts.foreground, "f", false, "")
 	flags.BoolVar(&opts.foreground, "foreground", false, "")
-	flags.BoolVar(&opts.noOpen, "no-open", false, "")
+	flags.BoolVar(&opts.open, "o", false, "")
+	flags.BoolVar(&opts.open, "open", false, "")
+	flags.BoolVar(&noOpen, "no-open", false, "")
 	flags.BoolVar(&opts.showHidden, "show-hidden", opts.showHidden, "")
 	flags.BoolVar(&hideHidden, "hide-hidden", false, "")
 	flags.BoolVar(&opts.version, "v", false, "")
@@ -158,6 +160,9 @@ func parseOptions(args []string) (options, error) {
 			opts.showHiddenExplicit = true
 		}
 	})
+	if noOpen {
+		opts.open = false
+	}
 	if hideHidden {
 		opts.showHidden = false
 	}
@@ -267,7 +272,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "fp serving %s at %s\n", target, resp.URL)
-	if !opts.noOpen {
+	if opts.open {
 		openBrowser(resp.URL, stderr)
 	}
 	return nil
@@ -339,7 +344,7 @@ func runForeground(ctx context.Context, opts options, cfg server.Config, target 
 		Scheme: "http", Host: net.JoinHostPort(daemon.BrowserHost(opts.host), strconv.Itoa(cfg.Port)),
 	}).String()
 	fmt.Fprintf(stdout, "fp serving %s at %s\n", target, address)
-	if !opts.noOpen {
+	if opts.open {
 		go openBrowser(address, stderr)
 	}
 

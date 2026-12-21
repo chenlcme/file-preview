@@ -2,6 +2,20 @@
 
 All notable changes to `fp` (`file-preview`) are documented in this file.
 
+## [0.4.0] - 2026-12-21
+
+### Changed
+
+- Stop opening a browser window automatically by default when running `fp`; add `-o` / `--open` to opt in while keeping `--no-open` as a compatibility flag.
+
+### Added
+
+- Multi-branch SVG Commit History Graph in the History sidebar pane (`--all --date-order` by default with `All branches / Branch / File` scope switcher and detailed two-row commit cards).
+- Word-level inline diff highlighting (preserving Highlight.js syntax colors) and hunk navigation (`↑ 1 / N ↓`, `⌥↑` / `⌥↓` or `Alt+↑` / `Alt+↓`, auto-expanding paginated diffs) in Unified and Split diff views.
+- Source View Git change indicators (`scope=head` comparing working tree vs `HEAD`): left gutter bars with subtle line tints, deletion markers, click-to-peek inline diff comparison cards, and toolbar change navigation across all source viewers.
+- Translucent right-side Code Minimap with HiDPI code silhouette, Git change overview bands, in-file search match ticks, draggable viewport slider, and toolbar toggle.
+- Read-only Branches popover (`GET /api/git/branches`) triggered from the bottom status bar branch button, plus semantic Git change breakdown chips (`U`, `+`, `~`, `?`), clickable live-reload toggle, current-file diff shortcut, and click-to-copy relative path.
+
 ## [0.3.2] - 2026-12-10
 
 ### Fixed
@@ -51,6 +65,7 @@ All notable changes to `fp` (`file-preview`) are documented in this file.
 - File tree sidebar, breadcrumb navigation, `⌘K` / `Ctrl+K` fuzzy file search, Info drawer, Light/Dark/System themes, accent colors, and English / 简体中文 UI with persisted local settings.
 - Strict read-only `PathGuard` + `os.Root` containment and sandboxed HTML/SVG CSP headers.
 
+[0.4.0]: https://github.com/chenlcme/file-preview/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/chenlcme/file-preview/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/chenlcme/file-preview/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/chenlcme/file-preview/compare/v0.2.0...v0.3.0

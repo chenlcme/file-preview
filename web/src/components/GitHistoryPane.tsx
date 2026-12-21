@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchGitLog } from "../lib/api";
-import { formatRelativeTime } from "../lib/fileTypes";
+import { formatDateTime, formatRelativeTime } from "../lib/fileTypes";
 import { useI18n } from "../lib/i18n";
 import type { GitCommitSummary } from "../types/api";
+import { buildCommitGraph, GRAPH_PALETTE_SIZE } from "./gitGraphLayout";
+import type { CommitGraphLayout, CommitGraphRow } from "./gitGraphLayout";
 import { GitRefBadges } from "./GitRefBadges";
 
-export type HistoryScope = "all" | "file";
+export type HistoryScope = "all" | "branch" | "file";
 
 interface GitHistoryPaneProps {
   selectedPath: string;
@@ -34,6 +36,10 @@ const initialListState: CommitListState = {
   loadingMore: false,
 };
 
+const ROW_HEIGHT = 52;
+const ROW_CENTER_Y = ROW_HEIGHT / 2;
+const GRAPH_PAD_X = 10;
+
 export function mergeHistoryHead(
   previous: { commits: GitCommitSummary[]; hasMore: boolean },
   nextHead: { commits: GitCommitSummary[]; hasMore: boolean },
@@ -52,8 +58,88 @@ export function mergeHistoryHead(
   };
 }
 
-function CommitList({ path, gitRevision, selectedCommitHash, onSelectCommit }: {
+function buildLinearGraph(commits: readonly GitCommitSummary[], hasMore: boolean): CommitGraphLayout {
+  return {
+    maxLanes: commits.length > 0 ? 1 : 0,
+    rows: commits.map((commit, index) => ({
+      hash: commit.hash,
+      lane: 0,
+      color: 0,
+      isMerge: false,
+      topSegments: index > 0 ? [{ from: 0, to: 0, color: 0 }] : [],
+      bottomSegments: index < commits.length - 1 || hasMore ? [{ from: 0, to: 0, color: 0 }] : [],
+    })),
+  };
+}
+
+function laneStroke(color: number): string {
+  return `var(--git-graph-${((color % GRAPH_PALETTE_SIZE) + GRAPH_PALETTE_SIZE) % GRAPH_PALETTE_SIZE})`;
+}
+
+function CommitGraphSvg({ row, width, laneStep }: {
+  row: CommitGraphRow;
+  width: number;
+  laneStep: number;
+}) {
+  const laneX = (lane: number) => GRAPH_PAD_X + lane * laneStep;
+  const cx = laneX(row.lane);
+  const cy = ROW_CENTER_Y;
+  const nodeColor = laneStroke(row.color);
+
+  return (
+    <svg
+      className="git-history-graph"
+      width={width}
+      height={ROW_HEIGHT}
+      viewBox={`0 0 ${width} ${ROW_HEIGHT}`}
+      aria-hidden="true"
+    >
+      {row.topSegments.map((seg, idx) => {
+        const x1 = laneX(seg.from);
+        const x2 = laneX(seg.to);
+        const stroke = laneStroke(seg.color);
+        if (seg.from === seg.to) {
+          return <line key={`t-${idx}`} x1={x1} y1={0} x2={x2} y2={cy} stroke={stroke} strokeWidth={1.8} />;
+        }
+        return (
+          <path
+            key={`t-${idx}`}
+            d={`M ${x1} 0 C ${x1} ${cy * 0.65}, ${x2} ${cy * 0.35}, ${x2} ${cy}`}
+            fill="none"
+            stroke={stroke}
+            strokeWidth={1.8}
+          />
+        );
+      })}
+      {row.bottomSegments.map((seg, idx) => {
+        const x1 = laneX(seg.from);
+        const x2 = laneX(seg.to);
+        const stroke = laneStroke(seg.color);
+        if (seg.from === seg.to) {
+          return <line key={`b-${idx}`} x1={x1} y1={cy} x2={x2} y2={ROW_HEIGHT} stroke={stroke} strokeWidth={1.8} />;
+        }
+        return (
+          <path
+            key={`b-${idx}`}
+            d={`M ${x1} ${cy} C ${x1} ${cy + cy * 0.65}, ${x2} ${cy + cy * 0.35}, ${x2} ${ROW_HEIGHT}`}
+            fill="none"
+            stroke={stroke}
+            strokeWidth={1.8}
+          />
+        );
+      })}
+      {row.isMerge ? (
+        <circle cx={cx} cy={cy} r={4.2} fill="var(--row-bg, var(--rail))" stroke={nodeColor} strokeWidth={2} />
+      ) : (
+        <circle cx={cx} cy={cy} r={3.4} fill={nodeColor} stroke="var(--row-bg, var(--rail))" strokeWidth={1.4} />
+      )}
+    </svg>
+  );
+}
+
+function CommitList({ path, allBranches, gitRevision, selectedCommitHash, onSelectCommit }: {
   path?: string;
+  allBranches: boolean;
   gitRevision: number;
 } & Pick<GitHistoryPaneProps, "selectedCommitHash" | "onSelectCommit">) {
   const { locale, t } = useI18n();
@@ -66,7 +152,7 @@ function CommitList({ path, gitRevision, selectedCommitHash, onSelectCommit }: {
   const runHeadFetch = useCallback((controller: AbortController) => {
     inFlightRef.current = true;
     setState((current) => ({ ...current, pending: true, error: current.loaded ? current.error : undefined }));
-    fetchGitLog({ path, limit: 50, skip: 0, signal: controller.signal }).then(
+    fetchGitLog({ path, all: allBranches, limit: 50, skip: 0, signal: controller.signal }).then(
       (data) => {
         if (controller.signal.aborted) return;
         setState((current) => {
@@ -97,7 +183,7 @@ function CommitList({ path, gitRevision, selectedCommitHash, onSelectCommit }: {
         runHeadFetch(controller);
       }
     });
-  }, [path]);
+  }, [allBranches, path]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -110,7 +196,7 @@ function CommitList({ path, gitRevision, selectedCommitHash, onSelectCommit }: {
       inFlightRef.current = false;
       dirtyRef.current = false;
     };
-  }, [path]);
+  }, [allBranches, path]);
 
   useEffect(() => {
     void gitRevision;
@@ -130,7 +216,7 @@ function CommitList({ path, gitRevision, selectedCommitHash, onSelectCommit }: {
     const baseHash = state.commits[0]?.hash ?? "";
     const skip = state.commits.length;
     setState((current) => ({ ...current, loadingMore: true, error: undefined }));
-    fetchGitLog({ path, limit: 50, skip, signal: controller.signal }).then(
+    fetchGitLog({ path, all: allBranches, limit: 50, skip, signal: controller.signal }).then(
       (data) => {
         if (controller.signal.aborted) return;
         setState((current) => {
@@ -160,20 +246,41 @@ function CommitList({ path, gitRevision, selectedCommitHash, onSelectCommit }: {
 
   const { commits, hasMore, loaded, pending, loadingMore, error } = state;
 
+  const graph = useMemo(
+    () => (path ? buildLinearGraph(commits, hasMore) : buildCommitGraph(commits)),
+    [commits, hasMore, path],
+  );
+  const laneStep = graph.maxLanes > 6 ? 10 : graph.maxLanes > 4 ? 12 : 14;
+  const graphWidth = GRAPH_PAD_X * 2 + Math.max(0, graph.maxLanes - 1) * laneStep;
+
   return <>
     <ul className="git-history-list">
-      {commits.map((commit) => {
+      {commits.map((commit, index) => {
         const selected = commit.hash === selectedCommitHash || commit.shortHash === selectedCommitHash;
+        const graphRow = graph.rows[index];
+        const tooltipLines = [
+          commit.subject,
+          `${commit.shortHash}${commit.refs.length ? ` (${commit.refs.join(", ")})` : ""}`,
+          `${commit.authorName} · ${formatDateTime(commit.authorDate, locale)}`,
+        ];
         return <li key={commit.hash}>
           <button type="button" className="git-history-row" aria-current={selected ? "page" : undefined}
+            title={tooltipLines.join("\n")}
             onClick={() => onSelectCommit(commit.hash, path)}>
-            <strong className="git-history-subject" title={commit.subject}>{commit.subject}</strong>
-            <span className="git-history-refs">
-              <code>{commit.shortHash}</code><GitRefBadges refs={commit.refs} />
-            </span>
-            <span className="git-history-byline">
-              <span className="truncate">{commit.authorName}</span><span aria-hidden>·</span>
-              <time dateTime={commit.authorDate}>{formatRelativeTime(commit.authorDate, locale)}</time>
+            {graphRow && <CommitGraphSvg row={graphRow} width={graphWidth} laneStep={laneStep} />}
+            <span className="git-history-content">
+              <strong className="git-history-subject truncate">{commit.subject}</strong>
+              <span className="git-history-meta">
+                <code className="git-history-hash">{commit.shortHash}</code>
+                {commit.refs.length > 0 && <span className="git-history-refs"><GitRefBadges refs={commit.refs} /></span>}
+                <span className="git-history-byline">
+                  {commit.refs.length === 0 && <>
+                    <span className="truncate">{commit.authorName}</span>
+                    <span aria-hidden>·</span>
+                  </>}
+                  <time dateTime={commit.authorDate}>{formatRelativeTime(commit.authorDate, locale)}</time>
+                </span>
+              </span>
             </span>
           </button>
         </li>;
@@ -189,17 +296,19 @@ function CommitList({ path, gitRevision, selectedCommitHash, onSelectCommit }: {
   </>;
 }
 
+const scopes: readonly HistoryScope[] = ["all", "branch", "file"];
+
 export function GitHistoryPane({ selectedPath, activeFileIsDir, selectedCommitHash, gitRevision,
   scope, onScopeChange, onSelectCommit }: GitHistoryPaneProps) {
   const { t } = useI18n();
   const targetPath = scope === "file" && !activeFileIsDir ? selectedPath : undefined;
   return <div className="git-history-pane">
     <div className="segmented git-history-scope" role="group" aria-label={t("git.history.scope")}>
-      {(["all", "file"] as const).map((value) => <button type="button" key={value}
+      {scopes.map((value) => <button type="button" key={value}
         aria-pressed={value === scope} onClick={() => onScopeChange(value)}>{t(`git.history.${value}`)}</button>)}
     </div>
     {scope === "file" && !targetPath ? <p className="git-pane-message">{t("git.history.selectFile")}</p> :
-      <CommitList key={JSON.stringify([scope, targetPath])} path={targetPath} gitRevision={gitRevision}
-        selectedCommitHash={selectedCommitHash} onSelectCommit={onSelectCommit} />}
+      <CommitList key={JSON.stringify([scope, targetPath])} path={targetPath} allBranches={scope === "all"}
+        gitRevision={gitRevision} selectedCommitHash={selectedCommitHash} onSelectCommit={onSelectCommit} />}
   </div>;
 }

@@ -213,7 +213,9 @@ function Workspace({ config, onSwitchWorkspace, onRefreshConfig }: {
   }
 
   function openDiff(entry: Pick<GitChangeEntry, "path" | "oldPath">, scope: DiffScope) {
-    if (config.git && scope !== "commit") navigate({ path: entry.path, view: "diff", scope, oldPath: entry.oldPath });
+    if (config.git && (scope === "unstaged" || scope === "staged")) {
+      navigate({ path: entry.path, view: "diff", scope, oldPath: entry.oldPath });
+    }
   }
 
   function changeMode(mode: ViewerMode) {
@@ -503,7 +505,10 @@ function Workspace({ config, onSwitchWorkspace, onRefreshConfig }: {
                 )}
                 {!error && fileMeta && (
                   <ViewerHost key={fileKey} meta={fileMeta} mode={viewerMode} revision={previewRevision}
-                    gitRef={gitRef} gitEnabled={config.git} gitRevision={gitRef ? previewRevision : gitRevision} onOpenCommit={openFileCommit}
+                    gitRef={gitRef} gitEnabled={config.git} gitRevision={gitRef ? previewRevision : gitRevision}
+                    hasGitDiff={hasGitDiff} gitOldPath={changes.unstaged?.oldPath ?? changes.staged?.oldPath}
+                    onOpenDiff={hasGitDiff ? () => changeMode("diff") : undefined}
+                    onOpenCommit={openFileCommit}
                     isLocalhost={config.isLocalhost} onNavigate={navigateViewer} onCopy={copy}
                     onAction={(action) => void runAction(action)} onText={updateText} onToc={updateOutline}
                     onDimensions={updateDimensions} onTruncated={updateTruncated} onSettled={restoreScroll} />
@@ -531,8 +536,17 @@ function Workspace({ config, onSwitchWorkspace, onRefreshConfig }: {
         {settings.showStatusBar && (
           <StatusBar
             liveStatus={liveStatus}
+            onToggleLiveReload={() => updateSettings({ liveReload: !settings.liveReload })}
             gitStatus={git.data}
+            gitRevision={gitRevision}
+            fileGitStatus={config.git && !gitRef && filePath && git.data && Object.hasOwn(git.data.fileStatus, filePath)
+              ? git.data.fileStatus[filePath]
+              : undefined}
             onOpenGitTab={openGitTab}
+            onSelectCommit={selectCommit}
+            onOpenFileDiff={hasGitDiff ? () => changeMode("diff") : undefined}
+            onCopyPath={() => void copy((config.isLocalhost ? activeMeta?.absPath : undefined) ??
+              (activeMeta?.path || contextualPath || "."), t("toast.pathCopied"))}
             meta={activeMeta}
             dimensions={currentDimensions}
             truncated={!diffSelection && fileKey !== undefined && truncatedState?.key === fileKey ? truncatedState.truncated : false}

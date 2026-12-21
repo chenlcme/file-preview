@@ -10,6 +10,9 @@ export interface ViewerControls {
   gitRef?: string;
   gitEnabled?: boolean;
   gitRevision?: number;
+  hasGitDiff?: boolean;
+  gitOldPath?: string;
+  onOpenDiff?: () => void;
   onOpenCommit?: (hash: string) => void;
   isLocalhost: boolean;
   onCopy: (value: string, label: string) => void;

@@ -1054,3 +1054,112 @@ func TestGitRefreshOnConfigAndParentInit(t *testing.T) {
 		t.Fatal("server still reported git after parent .git removal")
 	}
 }
+
+func TestGitLogAllBranches(t *testing.T) {
+	repo := fixtureRepo(t)
+	s := gitTestServer(t, Config{RootAbs: repo})
+	// Unborn repo with all=1 returns empty cleanly.
+	unborn := getJSON[GitLogResponse](t, s, gitURL("log", "all", "1"))
+	if len(unborn.Commits) != 0 || unborn.HasMore {
+		t.Fatalf("unborn all-branch log = %+v", unborn)
+	}
+
+	writeFixture(t, repo, "a.txt", "base\n")
+	base := fixtureCommit(t, repo, "base")
+	fixtureGit(t, repo, "switch", "-qc", "feature")
+	writeFixture(t, repo, "feature.txt", "feat\n")
+	feat := fixtureCommit(t, repo, "feature work")
+	fixtureGit(t, repo, "switch", "-q", "main")
+	writeFixture(t, repo, "a.txt", "main\n")
+	mainHead := fixtureCommit(t, repo, "main work")
+
+	// Stash commits should be excluded from all-branch history.
+	writeFixture(t, repo, "a.txt", "stashed\n")
+	fixtureGit(t, repo, "stash", "push", "-q", "-m", "wip stash")
+
+	branchOnly := getJSON[GitLogResponse](t, s, gitURL("log"))
+	if len(branchOnly.Commits) != 2 || branchOnly.Commits[0].Hash != mainHead || branchOnly.Commits[1].Hash != base {
+		t.Fatalf("branch-only log = %+v", branchOnly)
+	}
+
+	all := getJSON[GitLogResponse](t, s, gitURL("log", "all", "1"))
+	hashes := make([]string, len(all.Commits))
+	for i, c := range all.Commits {
+		hashes[i] = c.Hash
+	}
+	if len(all.Commits) != 3 || !slices.Contains(hashes, mainHead) || !slices.Contains(hashes, feat) || hashes[2] != base {
+		t.Fatalf("all-branch log = %+v", all)
+	}
+}
+
+func TestGitDiffHeadScope(t *testing.T) {
+	repo := fixtureRepo(t)
+	s := gitTestServer(t, Config{RootAbs: repo})
+
+	// Unborn repo with a staged file should report all lines as added under scope=head.
+	writeFixture(t, repo, "a.txt", "line1\nline2\n")
+	fixtureGit(t, repo, "add", "--", "a.txt")
+	unborn := getJSON[GitDiffResponse](t, s, gitURL("diff", "path", "a.txt", "scope", "head"))
+	if unborn.Status != "A" || unborn.Additions != 2 || len(unborn.Hunks) != 1 {
+		t.Fatalf("unborn head diff = %+v", unborn)
+	}
+
+	fixtureCommit(t, repo, "initial")
+	// Clean committed file returns empty hunks without error.
+	clean := getJSON[GitDiffResponse](t, s, gitURL("diff", "path", "a.txt", "scope", "head"))
+	if clean.Scope != "head" || len(clean.Hunks) != 0 || clean.Additions != 0 || clean.Deletions != 0 {
+		t.Fatalf("clean head diff = %+v", clean)
+	}
+
+	// Stage one change and leave a second change unstaged; scope=head combines both.
+	writeFixture(t, repo, "a.txt", "line1-staged\nline2\n")
+	fixtureGit(t, repo, "add", "--", "a.txt")
+	writeFixture(t, repo, "a.txt", "line1-staged\nline2-unstaged\nline3-added\n")
+	headDiff := getJSON[GitDiffResponse](t, s, gitURL("diff", "path", "a.txt", "scope", "head"))
+	if headDiff.Scope != "head" || headDiff.Status != "M" || headDiff.Additions != 3 || headDiff.Deletions != 2 || len(headDiff.Hunks) != 1 {
+		t.Fatalf("combined head diff = %+v", headDiff)
+	}
+
+	// Untracked file under scope=head reports all lines as added.
+	writeFixture(t, repo, "new.txt", "hello\n")
+	untracked := getJSON[GitDiffResponse](t, s, gitURL("diff", "path", "new.txt", "scope", "head"))
+	if untracked.Status != "?" || untracked.Additions != 1 {
+		t.Fatalf("untracked head diff = %+v", untracked)
+	}
+}
+
+func TestGitBranches(t *testing.T) {
+	repo := fixtureRepo(t)
+	s := gitTestServer(t, Config{RootAbs: repo})
+
+	// Unborn repo has no branches yet.
+	empty := getJSON[GitBranchesResponse](t, s, gitURL("branches"))
+	if len(empty.Local) != 0 || len(empty.Remote) != 0 {
+		t.Fatalf("unborn branches = %+v", empty)
+	}
+
+	writeFixture(t, repo, "a.txt", "base\n")
+	base := fixtureCommit(t, repo, "base commit")
+	fixtureGit(t, repo, "switch", "-qc", "feat/ui")
+	writeFixture(t, repo, "b.txt", "ui\n")
+	featHash := fixtureCommit(t, repo, "ui work")
+	fixtureGit(t, repo, "switch", "-q", "main")
+	fixtureGit(t, repo, "branch", "--set-upstream-to=feat/ui", "main")
+	// Add a simulated remote branch and symbolic origin/HEAD to verify filtering.
+	fixtureGit(t, repo, "update-ref", "refs/remotes/origin/main", base)
+	fixtureGit(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+	got := getJSON[GitBranchesResponse](t, s, gitURL("branches"))
+	if len(got.Local) != 2 || len(got.Remote) != 1 {
+		t.Fatalf("branches = %+v", got)
+	}
+	if got.Local[0].Name != "main" || !got.Local[0].Current || got.Local[0].Behind != 1 || got.Local[0].Upstream != "feat/ui" {
+		t.Fatalf("current branch = %+v", got.Local[0])
+	}
+	if got.Local[1].Name != "feat/ui" || got.Local[1].Current || got.Local[1].Hash != featHash || got.Local[1].Subject != "ui work" {
+		t.Fatalf("other local branch = %+v", got.Local[1])
+	}
+	if got.Remote[0].Name != "origin/main" || !got.Remote[0].Remote || got.Remote[0].Hash != base {
+		t.Fatalf("remote branch = %+v", got.Remote[0])
+	}
+}

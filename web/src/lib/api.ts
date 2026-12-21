@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
-  AppConfig, DiffScope, FileContent, FileEntry, FileMeta, GitBlame, GitCommitDetail, GitCommitSummary,
+  AppConfig, DiffScope, FileContent, FileEntry, FileMeta, GitBlame, GitBranchesResponse, GitCommitDetail, GitCommitSummary,
   GitDiff, GitFileSummary, GitStatus, SettingsResponse, UserSettings, WatchEvent, WorkspacesResponse,
 } from "../types/api";
 
@@ -109,6 +109,10 @@ export function fetchGitStatus(signal?: AbortSignal) {
   return request<GitStatus>(`${workspaceApiPrefix()}/git/status`, { signal });
 }
 
+export function fetchGitBranches(signal?: AbortSignal) {
+  return request<GitBranchesResponse>(`${workspaceApiPrefix()}/git/branches`, { signal });
+}
+
 export function fetchGitDiff(path: string, opts: { scope?: DiffScope; ref?: string; oldPath?: string; signal?: AbortSignal } = {}) {
   const query = new URLSearchParams({ path, scope: opts.scope ?? "unstaged" });
   if (opts.ref) query.set("ref", opts.ref);
@@ -116,9 +120,10 @@ export function fetchGitDiff(path: string, opts: { scope?: DiffScope; ref?: stri
   return request<GitDiff>(`${workspaceApiPrefix()}/git/diff?${query}`, { signal: opts.signal });
 }
 
-export function fetchGitLog(opts: { path?: string; limit?: number; skip?: number; signal?: AbortSignal } = {}) {
+export function fetchGitLog(opts: { path?: string; all?: boolean; limit?: number; skip?: number; signal?: AbortSignal } = {}) {
   const query = new URLSearchParams();
   if (opts.path) query.set("path", opts.path);
+  if (opts.all) query.set("all", "1");
   if (opts.limit !== undefined) query.set("limit", String(opts.limit));
   if (opts.skip !== undefined) query.set("skip", String(opts.skip));
   return request<{ commits: GitCommitSummary[]; hasMore: boolean }>(`${workspaceApiPrefix()}/git/log?${query}`, { signal: opts.signal });

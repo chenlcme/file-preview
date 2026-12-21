@@ -99,6 +99,7 @@ func NewServer(cfg Config) (*Server, error) {
 	s.routes.HandleFunc("GET /api/content", s.content)
 	s.routes.HandleFunc("GET /api/events", s.events)
 	s.routes.HandleFunc("GET /api/git/status", s.gitStatus)
+	s.routes.HandleFunc("GET /api/git/branches", s.gitBranches)
 	s.routes.HandleFunc("GET /api/git/diff", s.gitDiff)
 	s.routes.HandleFunc("GET /api/git/log", s.gitLog)
 	s.routes.HandleFunc("GET /api/git/commit", s.gitCommit)

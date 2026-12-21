@@ -35,11 +35,21 @@ func TestParseOptions(t *testing.T) {
 			t.Errorf("parseOptions(%q) = %+v, want %+v", args, opts, want)
 		}
 	}
-	opts, err := parseOptions([]string{"-H", "::1", "--no-open", "--idle-timeout", "0", "--port", "0"})
-	if err != nil || opts.target != "." || !opts.noOpen || opts.host != "::1" ||
+	opts, err := parseOptions([]string{"-H", "::1", "--idle-timeout", "0", "--port", "0"})
+	if err != nil || opts.target != "." || opts.open || opts.host != "::1" ||
 		opts.port != 0 || !opts.portExplicit || opts.idleTimeout != 0 || !opts.idleTimeoutExplicit ||
 		!opts.showHidden || opts.showHiddenExplicit {
 		t.Fatalf("explicit zero and defaults: %+v, %v", opts, err)
+	}
+	for _, args := range [][]string{{"-o"}, {"--open"}} {
+		opts, err = parseOptions(args)
+		if err != nil || !opts.open {
+			t.Fatalf("parseOptions(%q) = %+v, %v, want open=true", args, opts, err)
+		}
+	}
+	opts, err = parseOptions([]string{"--open", "--no-open"})
+	if err != nil || opts.open {
+		t.Fatalf("parseOptions(--open --no-open) = %+v, %v, want open=false", opts, err)
 	}
 
 	for _, args := range [][]string{
